@@ -1,5 +1,7 @@
 """Authentication HTTP router (/api/v1/auth)."""
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,18 +70,26 @@ def _refresh_cookie_path(settings: Settings) -> str:
     return f"{settings.api_v1_prefix}/auth"
 
 
-def _set_refresh_cookie(response: Response, raw_token: str, settings: Settings) -> None:
-    """Attach HttpOnly refresh token cookie to response."""
-    response.set_cookie(
-        key=settings.refresh_cookie_name,
-        value=raw_token,
-        max_age=settings.refresh_token_expire_days * 86400,
-        path=_refresh_cookie_path(settings),
-        domain=settings.refresh_cookie_domain or None,
-        secure=settings.cookie_secure,
-        httponly=True,
-        samesite=settings.refresh_cookie_samesite,
-    )
+def _set_refresh_cookie(
+    response: Response,
+    raw_token: str,
+    settings: Settings,
+    *,
+    remember_me: bool = False,
+) -> None:
+    """Attach HttpOnly refresh token cookie as session or persistent cookie."""
+    cookie_kwargs: dict[str, Any] = {
+        "key": settings.refresh_cookie_name,
+        "value": raw_token,
+        "path": _refresh_cookie_path(settings),
+        "domain": settings.refresh_cookie_domain or None,
+        "secure": settings.cookie_secure,
+        "httponly": True,
+        "samesite": settings.refresh_cookie_samesite,
+    }
+    if remember_me:
+        cookie_kwargs["max_age"] = settings.refresh_token_remember_expire_days * 86400
+    response.set_cookie(**cookie_kwargs)
 
 
 def _clear_refresh_cookie(response: Response, settings: Settings) -> None:
@@ -182,13 +192,13 @@ async def login(
 ) -> LoginResponse:
     """Authenticate user credentials and issue tokens or 2FA challenge."""
     user_agent, ip_address = _extract_request_metadata(request)
-    login_response, raw_refresh_token = await auth_service.login(
+    login_response, raw_refresh_token, remember_me = await auth_service.login(
         payload,
         user_agent=user_agent,
         ip_address=ip_address,
     )
     if raw_refresh_token is not None:
-        _set_refresh_cookie(response, raw_refresh_token, settings)
+        _set_refresh_cookie(response, raw_refresh_token, settings, remember_me=remember_me)
     return login_response
 
 
@@ -270,12 +280,12 @@ async def verify_two_factor_login(
 ) -> LoginResponse:
     """Complete 2FA login challenge and issue access token + refresh cookie."""
     user_agent, ip_address = _extract_request_metadata(request)
-    login_response, raw_refresh_token = await auth_service.verify_2fa_login(
+    login_response, raw_refresh_token, remember_me = await auth_service.verify_2fa_login(
         payload,
         user_agent=user_agent,
         ip_address=ip_address,
     )
-    _set_refresh_cookie(response, raw_refresh_token, settings)
+    _set_refresh_cookie(response, raw_refresh_token, settings, remember_me=remember_me)
     return login_response
 
 
@@ -294,7 +304,7 @@ async def refresh(
     raw_token = request.cookies.get(settings.refresh_cookie_name)
     user_agent, ip_address = _extract_request_metadata(request)
     try:
-        refresh_response, new_raw_token = await auth_service.refresh(
+        refresh_response, new_raw_token, remember_me = await auth_service.refresh(
             raw_token,
             user_agent=user_agent,
             ip_address=ip_address,
@@ -303,7 +313,7 @@ async def refresh(
         _clear_refresh_cookie(response, settings)
         raise
 
-    _set_refresh_cookie(response, new_raw_token, settings)
+    _set_refresh_cookie(response, new_raw_token, settings, remember_me=remember_me)
     return refresh_response
 
 
@@ -398,14 +408,14 @@ async def handle_discord_callback(
 ) -> DiscordCallbackResponse:
     """Exchange Discord OAuth2 code and authenticate or link user account."""
     user_agent, ip_address = _extract_request_metadata(request)
-    callback_response, raw_refresh_token = await auth_service.handle_discord_callback(
+    callback_response, raw_refresh_token, remember_me = await auth_service.handle_discord_callback(
         payload,
         current_user=current_user,
         user_agent=user_agent,
         ip_address=ip_address,
     )
     if raw_refresh_token is not None:
-        _set_refresh_cookie(response, raw_refresh_token, settings)
+        _set_refresh_cookie(response, raw_refresh_token, settings, remember_me=remember_me)
     return callback_response
 
 

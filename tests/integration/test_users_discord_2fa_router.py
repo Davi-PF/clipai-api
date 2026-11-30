@@ -133,6 +133,7 @@ class _FakeRefreshRepo:
         token_hash: str,
         family_id: UUID,
         expires_at: datetime,
+        remember_me: bool = False,
         user_agent: str | None = None,
         ip_address: str | None = None,
     ) -> RefreshToken:
@@ -141,6 +142,7 @@ class _FakeRefreshRepo:
             user_id=user_id,
             token_hash=token_hash,
             family_id=family_id,
+            remember_me=remember_me,
             expires_at=expires_at,
             user_agent=user_agent,
             ip_address=ip_address,

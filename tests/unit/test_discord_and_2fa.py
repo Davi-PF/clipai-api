@@ -188,7 +188,7 @@ async def test_2fa_setup_enable_login_challenge_backup_code_and_disable(
     assert enable_resp.backup_codes[0] not in (user.totp_backup_codes or [])
 
     # 3. Password login returns requires_2fa=True and challenge_token without issuing tokens
-    login_resp, raw_refresh = await service.login(
+    login_resp, raw_refresh, remember_me = await service.login(
         LoginRequest(email=user.email, password="StrongPass!2026"),
         user_agent="pytest",
         ip_address="127.0.0.1",
@@ -197,6 +197,7 @@ async def test_2fa_setup_enable_login_challenge_backup_code_and_disable(
     assert login_resp.access_token is None
     assert login_resp.challenge_token is not None
     assert raw_refresh is None
+    assert remember_me is False
 
     # 4. verify_2fa_login rejects wrong code, succeeds with TOTP, and consumes backup code once
     with pytest.raises(AppError) as bad_verify:
@@ -210,7 +211,7 @@ async def test_2fa_setup_enable_login_challenge_backup_code_and_disable(
         )
     assert bad_verify.value.status_code == 401
 
-    totp_verified, refresh_1 = await service.verify_2fa_login(
+    totp_verified, refresh_1, _remember_1 = await service.verify_2fa_login(
         TwoFactorVerifyLoginRequest(
             challenge_token=login_resp.challenge_token,
             code=pyotp.TOTP(setup_resp.manual_secret).now(),
@@ -224,7 +225,7 @@ async def test_2fa_setup_enable_login_challenge_backup_code_and_disable(
 
     # Single-use backup code works once and is rejected on second attempt
     first_backup = enable_resp.backup_codes[0]
-    backup_verified, _refresh_2 = await service.verify_2fa_login(
+    backup_verified, _refresh_2, _remember_2 = await service.verify_2fa_login(
         TwoFactorVerifyLoginRequest(
             challenge_token=login_resp.challenge_token,
             code=first_backup,
@@ -304,7 +305,7 @@ async def test_discord_callback_link_and_login_modes(test_settings: Settings) ->
 
     # Link mode binds Discord identity and sets avatar_source="discord" when no custom avatar
     link_state = create_discord_state_token(mode="link", user_id=user.id, settings=test_settings)
-    link_resp, link_refresh = await service.handle_discord_callback(
+    link_resp, link_refresh, link_remember = await service.handle_discord_callback(
         DiscordCallbackRequest(code="code123", state=link_state),
         current_user=user,
         user_agent="pytest",
@@ -312,6 +313,7 @@ async def test_discord_callback_link_and_login_modes(test_settings: Settings) ->
     )
     assert link_resp.mode == "link"
     assert link_refresh is None
+    assert link_remember is False
     assert user.discord_id == "disc_999"
     assert user.avatar_source == "discord"
 
@@ -338,7 +340,7 @@ async def test_discord_callback_link_and_login_modes(test_settings: Settings) ->
     service._user_repo.create.return_value = created_discord_user
 
     login_state = create_discord_state_token(mode="login", user_id=None, settings=test_settings)
-    login_resp, login_refresh = await service.handle_discord_callback(
+    login_resp, login_refresh, login_remember = await service.handle_discord_callback(
         DiscordCallbackRequest(code="code_new", state=login_state),
         current_user=None,
         user_agent="pytest",
@@ -347,17 +349,19 @@ async def test_discord_callback_link_and_login_modes(test_settings: Settings) ->
     assert login_resp.mode == "login"
     assert login_resp.access_token is not None
     assert login_refresh is not None
+    assert login_remember is True
     service._user_repo.create.assert_awaited_once()
 
     # Auto-link when both Discord email and existing local account are verified
     existing_verified = _make_user(is_email_verified=True, discord_id=None)
     service._user_repo.get_by_discord_id.return_value = None
     service._user_repo.get_by_email.return_value = existing_verified
-    auto_resp, _auto_refresh = await service.handle_discord_callback(
+    auto_resp, _auto_refresh, auto_remember = await service.handle_discord_callback(
         DiscordCallbackRequest(code="code_autolink", state=login_state),
         current_user=None,
         user_agent="pytest",
         ip_address="127.0.0.1",
     )
     assert auto_resp.user is not None
+    assert auto_remember is True
     assert existing_verified.discord_id == "disc_999"

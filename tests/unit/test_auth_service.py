@@ -176,7 +176,7 @@ async def test_login_rehashes_password_when_needed(test_settings: Settings) -> N
     service._refresh_repo = AsyncMock()
 
     with patch("app.services.auth_service.needs_password_rehash", return_value=True):
-        response, raw_refresh = await service.login(
+        response, raw_refresh, remember_me = await service.login(
             LoginRequest(email="fallen@clipai.com.br", password="StrongPass!2026"),
             user_agent="pytest",
             ip_address="127.0.0.1",
@@ -184,6 +184,7 @@ async def test_login_rehashes_password_when_needed(test_settings: Settings) -> N
 
     assert response.access_token is not None
     assert raw_refresh
+    assert remember_me is False
     service._user_repo.update_password_hash.assert_awaited_once()
     session.commit.assert_awaited_once()
 

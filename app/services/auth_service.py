@@ -191,7 +191,7 @@ class AuthService:
         *,
         user_agent: str | None,
         ip_address: str | None,
-    ) -> tuple[LoginResponse, str | None]:
+    ) -> tuple[LoginResponse, str | None, bool]:
         """Authenticate credentials and issue tokens or a 2FA login challenge."""
         user = await self._user_repo.get_by_email(payload.email)
         if user is None or not user.password_hash:
@@ -215,6 +215,7 @@ class AuthService:
             user,
             user_agent=user_agent,
             ip_address=ip_address,
+            remember_me=payload.remember_me,
         )
 
     async def setup_2fa(self, current_user: User) -> TwoFactorSetupResponse:
@@ -332,7 +333,7 @@ class AuthService:
         *,
         user_agent: str | None,
         ip_address: str | None,
-    ) -> tuple[LoginResponse, str]:
+    ) -> tuple[LoginResponse, str, bool]:
         """Validate 2FA challenge token and TOTP/backup code, then issue session tokens."""
         jwt_payload = decode_2fa_challenge_token(
             payload.challenge_token,
@@ -352,11 +353,13 @@ class AuthService:
                 message="Código de verificação 2FA ou código de backup inválido.",
             )
 
+        remember_me = jwt_payload.get("remember_me") is True
         await self._user_repo.save(user)
         return await self._issue_authenticated_session(
             user,
             user_agent=user_agent,
             ip_address=ip_address,
+            remember_me=remember_me,
         )
 
     def get_discord_auth_url(
@@ -397,7 +400,7 @@ class AuthService:
         current_user: User | None,
         user_agent: str | None,
         ip_address: str | None,
-    ) -> tuple[DiscordCallbackResponse, str | None]:
+    ) -> tuple[DiscordCallbackResponse, str | None, bool]:
         """Process Discord OAuth2 callback in 'link' or 'login' mode."""
         state_payload = decode_discord_state_token(payload.state, settings=self._settings)
         mode: DiscordAuthMode = state_payload["mode"]
@@ -409,7 +412,7 @@ class AuthService:
                 profile,
                 current_user=current_user,
             )
-            return response, None
+            return response, None, False
 
         return await self._handle_discord_login(
             profile,
@@ -466,7 +469,7 @@ class AuthService:
         *,
         user_agent: str | None,
         ip_address: str | None,
-    ) -> tuple[DiscordCallbackResponse, str | None]:
+    ) -> tuple[DiscordCallbackResponse, str | None, bool]:
         """Authenticate, auto-link verified account, or provision a new Discord user."""
         user = await self._user_repo.get_by_discord_id(profile.discord_id)
         if user is not None:
@@ -484,10 +487,11 @@ class AuthService:
         else:
             user = await self._resolve_or_create_discord_user(profile)
 
-        login_resp, raw_refresh = await self._issue_login_or_2fa_challenge(
+        login_resp, raw_refresh, remember_me = await self._issue_login_or_2fa_challenge(
             user,
             user_agent=user_agent,
             ip_address=ip_address,
+            remember_me=True,
         )
         return (
             DiscordCallbackResponse(
@@ -497,6 +501,7 @@ class AuthService:
                 message="Autenticação via Discord realizada com sucesso.",
             ),
             raw_refresh,
+            remember_me,
         )
 
     async def _resolve_or_create_discord_user(self, profile: DiscordUserProfile) -> User:
@@ -591,17 +596,28 @@ class AuthService:
                 return candidate
         return f"user_{secrets.token_hex(6)}"
 
+    def _refresh_token_ttl(self, remember_me: bool) -> timedelta:
+        """Resolve refresh token TTL according to session vs. persistent login mode."""
+        if remember_me:
+            return timedelta(days=self._settings.refresh_token_remember_expire_days)
+        return timedelta(hours=self._settings.refresh_token_session_expire_hours)
+
     async def _issue_login_or_2fa_challenge(
         self,
         user: User,
         *,
         user_agent: str | None,
         ip_address: str | None,
-    ) -> tuple[LoginResponse, str | None]:
+        remember_me: bool = False,
+    ) -> tuple[LoginResponse, str | None, bool]:
         """Issue 2FA challenge JWT if 2FA is active, otherwise issue full session tokens."""
         if user.is_2fa_enabled:
             await self._session.commit()
-            challenge_token = create_2fa_challenge_token(user.id, self._settings)
+            challenge_token = create_2fa_challenge_token(
+                user.id,
+                self._settings,
+                remember_me=remember_me,
+            )
             return (
                 LoginResponse(
                     access_token=None,
@@ -612,14 +628,15 @@ class AuthService:
                     user=UserAuthSummary.model_validate(user),
                 ),
                 None,
+                remember_me,
             )
 
-        response, raw_refresh = await self._issue_authenticated_session(
+        return await self._issue_authenticated_session(
             user,
             user_agent=user_agent,
             ip_address=ip_address,
+            remember_me=remember_me,
         )
-        return response, raw_refresh
 
     async def _issue_authenticated_session(
         self,
@@ -627,15 +644,17 @@ class AuthService:
         *,
         user_agent: str | None,
         ip_address: str | None,
-    ) -> tuple[LoginResponse, str]:
+        remember_me: bool = False,
+    ) -> tuple[LoginResponse, str, bool]:
         """Persist a new rotating refresh token and build LoginResponse with access JWT."""
         raw_refresh_token = generate_refresh_token()
-        expires_at = datetime.now(UTC) + timedelta(days=self._settings.refresh_token_expire_days)
+        expires_at = datetime.now(UTC) + self._refresh_token_ttl(remember_me)
         await self._refresh_repo.create(
             user_id=user.id,
             token_hash=hash_token(raw_refresh_token),
             family_id=uuid4(),
             expires_at=expires_at,
+            remember_me=remember_me,
             user_agent=user_agent,
             ip_address=ip_address,
         )
@@ -650,7 +669,7 @@ class AuthService:
             temp_2fa_token=None,
             user=UserAuthSummary.model_validate(user),
         )
-        return response, raw_refresh_token
+        return response, raw_refresh_token, remember_me
 
     def _verify_totp_or_consume_backup_code(self, user: User, raw_code: str) -> bool:
         """Verify 6-digit TOTP or consume a matching single-use SHA-256 backup code."""
@@ -678,7 +697,7 @@ class AuthService:
         *,
         user_agent: str | None,
         ip_address: str | None,
-    ) -> tuple[RefreshResponse, str]:
+    ) -> tuple[RefreshResponse, str, bool]:
         """Rotate refresh token and revoke entire token family if reuse is detected."""
         if not raw_refresh_token:
             raise self._invalid_token_error()
@@ -704,12 +723,14 @@ class AuthService:
         if user is None or not user.is_active:
             raise self._invalid_token_error()
 
+        remember_me = bool(token_record.remember_me)
         new_raw_token = generate_refresh_token()
         new_record = await self._refresh_repo.create(
             user_id=user.id,
             token_hash=hash_token(new_raw_token),
             family_id=token_record.family_id,
-            expires_at=now + timedelta(days=self._settings.refresh_token_expire_days),
+            expires_at=now + self._refresh_token_ttl(remember_me),
+            remember_me=remember_me,
             user_agent=user_agent,
             ip_address=ip_address,
         )
@@ -727,6 +748,7 @@ class AuthService:
                 expires_in=self._settings.access_token_expire_minutes * 60,
             ),
             new_raw_token,
+            remember_me,
         )
 
     async def logout(self, raw_refresh_token: str | None) -> None:
