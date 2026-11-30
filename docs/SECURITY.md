@@ -23,7 +23,7 @@ Nenhuma senha é armazenada ou registrada em logs em texto puro. O CLIPAÍ utili
 | Token | Transporte | TTL | Persistência no Banco | Finalidade |
 | :--- | :--- | :---: | :--- | :--- |
 | **Access Token (JWT)** | Header `Authorization: Bearer <token>` (mantido em memória no frontend) | **15 minutos** | Stateless (não persistido) | Autorizar chamadas às rotas da API (`/api/v1/...`). |
-| **Refresh Token (Opaco)** | Cookie `clipai_refresh_token` (`HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`) | **7 dias** | Persistido como hash **SHA-256** na tabela `refresh_tokens` | Emitir novo par de tokens sem expor credenciais de longa duração ao JavaScript (mitigação contra XSS). |
+| **Refresh Token (Opaco)** | Cookie `clipai_refresh_token` (`HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`) | **24 horas** (Session Cookie, `remember_me=false`) ou **30 dias** (`Max-Age=2592000`, `remember_me=true`) | Persistido como hash **SHA-256** na tabela `refresh_tokens` (com flag `remember_me`) | Emitir novo par de tokens sem expor credenciais de longa duração ao JavaScript (mitigação contra XSS). |
 
 ### 2.2. Claims Obrigatórias do JWT
 Todo JWT emitido pelo backend (`access`, `email_verification`, `password_reset`, e futuramente `2fa_pending`) deve conter a claim `type` (escopo) validada estritamente pelo consumidor:
@@ -124,9 +124,9 @@ Implementado na camada de entrada por IP (e por `user_id` em rotas autenticadas)
    - Usuário envia o primeiro código de 6 dígitos (`code`) gerado no Google Authenticator / Authy.
    - Backend descriptografa `totp_secret_encrypted`, valida com `pyotp.TOTP(secret).verify(code, valid_window=1)`, atualiza `is_2fa_enabled = true`, persiste os hashes `SHA-256` dos 8 códigos de backup em `totp_backup_codes` e retorna os códigos em texto claro.
 3. **Login em Duas Etapas (`POST /api/v1/auth/login` ou `/auth/discord/callback` -> `POST /api/v1/auth/2fa/verify-login`):**
-   - Se `user.is_2fa_enabled == true`, o login **não emite** o `access_token` nem o cookie `clipai_refresh_token`. Retorna `requires_2fa: true` e um `challenge_token` (JWT com `scope="2fa_challenge"` e TTL de 5 minutos).
+   - Se `user.is_2fa_enabled == true`, o login **não emite** o `access_token` nem o cookie `clipai_refresh_token`. Retorna `requires_2fa: true` e um `challenge_token` (JWT com `scope="2fa_challenge"`, claim `remember_me` e TTL de 5 minutos).
    - O frontend solicita o código TOTP (ou código de backup) e chama `POST /api/v1/auth/2fa/verify-login` enviando `challenge_token` e `code`.
-   - Após validar o TOTP (ou consumir um código de backup de uso único), o backend emite o `access_token` definitivo e o cookie `HttpOnly` `clipai_refresh_token`.
+   - Após validar o TOTP (ou consumir um código de backup de uso único), o backend lê `remember_me` do `challenge_token` (default `false` se ausente) e emite o `access_token` definitivo e o cookie `HttpOnly` `clipai_refresh_token` com a política correspondente (Session Cookie de 24h ou Persistente de 30 dias).
 4. **Desativação (`POST /api/v1/auth/2fa/disable`):**
    - Exige a senha atual do usuário (quando `has_password = true`) + um código TOTP ou código de backup válido, definindo `is_2fa_enabled = false`, `totp_secret_encrypted = NULL` e `totp_backup_codes = NULL`.
 

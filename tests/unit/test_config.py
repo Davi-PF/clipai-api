@@ -37,6 +37,8 @@ def test_settings_loads_valid_configuration(monkeypatch: pytest.MonkeyPatch) -> 
     assert settings.max_video_duration_seconds == 120
     assert settings.max_thumbnail_size_bytes == 5_242_880
     assert settings.refresh_cookie_name == "clipai_refresh_token"
+    assert settings.refresh_token_session_expire_hours == 24
+    assert settings.refresh_token_remember_expire_days == 30
     assert settings.totp_issuer_name == "CLIPAÍ"
     assert settings.max_avatar_size_bytes == 5_242_880
     assert settings.discord_redirect_uri == "http://localhost:3000/auth/discord/callback"
@@ -127,3 +129,16 @@ def test_settings_requires_resend_api_key_in_production(
 
     with pytest.raises(ValidationError, match="RESEND_API_KEY is required"):
         Settings(_env_file=None)
+
+
+def test_settings_refresh_token_ttl_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Allow configuring session and remember-me refresh token TTLs via env."""
+    env = _valid_env_overrides()
+    env["REFRESH_TOKEN_SESSION_EXPIRE_HOURS"] = "12"
+    env["REFRESH_TOKEN_REMEMBER_EXPIRE_DAYS"] = "60"
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    settings = Settings(_env_file=None)
+    assert settings.refresh_token_session_expire_hours == 12
+    assert settings.refresh_token_remember_expire_days == 60

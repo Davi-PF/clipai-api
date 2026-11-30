@@ -202,13 +202,18 @@ Reenvia o e-mail de confirmação caso a conta ainda não esteja verificada.
 ---
 
 ### 4.4. `POST /api/v1/auth/login`
-Autentica o usuário. Quando `is_2fa_enabled = false`, retorna o `access_token` no corpo JSON e define o cookie `clipai_refresh_token` (`HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=604800`). Quando `is_2fa_enabled = true`, **não emite** tokens de sessão ainda e retorna o desafio 2FA (`requires_2fa: true` + `challenge_token` de 5 minutos).
+Autentica o usuário. Aceita o campo opcional `remember_me` (`boolean`, default `false`) para controlar a persistência da sessão:
+- **`remember_me = false` (padrão):** cria o registro em `refresh_tokens` com TTL de **24 horas** e define `clipai_refresh_token` como **Session Cookie** (`HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`, sem `Max-Age` nem `Expires`).
+- **`remember_me = true`:** cria o registro em `refresh_tokens` com TTL de **30 dias** e define `clipai_refresh_token` como **Cookie Persistente** (`HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=2592000`).
+
+Quando `is_2fa_enabled = false`, retorna o `access_token` no corpo JSON e define o cookie `clipai_refresh_token`. Quando `is_2fa_enabled = true`, **não emite** tokens de sessão ainda e retorna o desafio 2FA (`requires_2fa: true` + `challenge_token` de 5 minutos, que carrega a claim `remember_me` para ser aplicada na etapa `/2fa/verify-login`).
 - **Auth:** Público (Rate limit: 10 req/min por IP + e-mail)
 - **Request Body:**
 ```json
 {
   "email": "gabriel@exemplo.com.br",
-  "password": "StrongPassword!2026"
+  "password": "StrongPassword!2026",
+  "remember_me": false
 }
 ```
 - **Response `200 OK` (Sem 2FA ativo):**
@@ -265,7 +270,7 @@ Autentica o usuário. Quando `is_2fa_enabled = false`, retorna o `access_token` 
 ---
 
 ### 4.5. `POST /api/v1/auth/refresh`
-Rotaciona o Refresh Token lido do cookie `clipai_refresh_token`, revoga o anterior, emite um novo cookie `HttpOnly` e retorna um novo `access_token`.
+Rotaciona o Refresh Token lido do cookie `clipai_refresh_token`, revoga o anterior, preserva o valor `remember_me` da sessão (mantendo **Session Cookie** de 24h ou **Cookie Persistente** de 30 dias com `Max-Age=2592000`), emite o novo cookie `HttpOnly` e retorna um novo `access_token`.
 - **Auth:** Cookie `clipai_refresh_token`
 - **Request Body:** Nenhum
 - **Response `200 OK`:**
@@ -361,7 +366,7 @@ Valida o token `state` de CSRF, troca o `code` de autorização na API v10 do Di
   "state": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
 }
 ```
-- **Response `200 OK`:** Objeto `DiscordCallbackResponse` (estende `LoginResponse` com `mode`, `linked` e `message`; define o cookie `HttpOnly` `clipai_refresh_token` em `mode="login"` quando `requires_2fa = false`).
+- **Response `200 OK`:** Objeto `DiscordCallbackResponse` (estende `LoginResponse` com `mode`, `linked` e `message`; em `mode="login"`, adota `remember_me = true` por padrão, emitindo cookie `HttpOnly` persistente de 30 dias com `Max-Age=2592000` quando `requires_2fa = false`, ou propagando `remember_me = true` no `challenge_token` quando `requires_2fa = true`).
 
 ---
 
@@ -429,7 +434,7 @@ Valida a senha atual do usuário (obrigatória quando `has_password = true`) + u
 ---
 
 ### 4.15. `POST /api/v1/auth/2fa/verify-login` (alias: `/2fa/verify`)
-Conclui o login em duas etapas validando o `challenge_token` (TTL: 5 minutos, `scope="2fa_challenge"`) e o código TOTP de 6 dígitos (ou consumindo um código de backup de uso único). Emite o `access_token` definitivo e o cookie `HttpOnly` `clipai_refresh_token`.
+Conclui o login em duas etapas validando o `challenge_token` (TTL: 5 minutos, `scope="2fa_challenge"`) e o código TOTP de 6 dígitos (ou consumindo um código de backup de uso único). Lê a claim `remember_me` do `challenge_token` (default `false` se ausente), emite o `access_token` definitivo e define o cookie `HttpOnly` `clipai_refresh_token` conforme a política de sessão (24h sem `Max-Age` ou 30 dias com `Max-Age=2592000`).
 - **Auth:** Público (Rate limit rigoroso: 5 req/min por IP)
 - **Request Body:**
 ```json

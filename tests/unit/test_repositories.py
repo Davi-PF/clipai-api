@@ -107,6 +107,18 @@ async def test_refresh_token_repository_queries_and_revocations() -> None:
         ip_address="127.0.0.1",
     )
     assert created.ip_address == "127.0.0.1"
+    assert created.remember_me is False
+
+    created_remember = await repo.create(
+        user_id=token.user_id,
+        token_hash="ghi" * 21 + "g",
+        family_id=token.family_id,
+        expires_at=now + timedelta(days=30),
+        remember_me=True,
+        user_agent="pytest",
+        ip_address="127.0.0.1",
+    )
+    assert created_remember.remember_me is True
 
     await repo.revoke_and_replace(token, revoked_at=now, replaced_by_id=uuid4())
     assert token.is_revoked is True

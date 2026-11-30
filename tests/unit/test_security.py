@@ -150,6 +150,11 @@ def test_totp_fernet_backup_codes_and_oauth_state_tokens(test_settings: Settings
     decoded_challenge = decode_2fa_challenge_token(challenge, settings=test_settings)
     assert decoded_challenge["sub"] == str(user_id)
     assert decoded_challenge["scope"] == "2fa_challenge"
+    assert decoded_challenge["remember_me"] is False
+
+    challenge_remember = create_2fa_challenge_token(user_id, test_settings, remember_me=True)
+    decoded_remember = decode_2fa_challenge_token(challenge_remember, settings=test_settings)
+    assert decoded_remember["remember_me"] is True
 
     with pytest.raises(AppError) as wrong_type_exc:
         decode_2fa_challenge_token(

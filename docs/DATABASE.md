@@ -74,6 +74,7 @@ erDiagram
         uuid replaced_by_id FK
         varchar user_agent
         varchar ip_address
+        boolean remember_me
         timestamptz expires_at
         timestamptz revoked_at
         timestamptz created_at
@@ -244,7 +245,8 @@ Controla as sessões ativas, rotação de tokens e detecção de reuso (*Reuse D
 | `replaced_by_id` | `UUID` | Sim | `NULL` | `FOREIGN KEY REFERENCES refresh_tokens(id) ON DELETE SET NULL` |
 | `user_agent` | `VARCHAR(512)` | Sim | `NULL` | User-Agent do navegador no momento da emissão |
 | `ip_address` | `VARCHAR(45)` | Sim | `NULL` | Endereço IPv4 ou IPv6 |
-| `expires_at` | `TIMESTAMPTZ` | Não | — | Data/hora limite de validade (7 dias após emissão) |
+| `remember_me` | `BOOLEAN` | Não | `false` | Indica se a sessão é persistente (`true`, 30 dias + `Max-Age`) ou de sessão (`false`, 24 horas sem `Max-Age`) |
+| `expires_at` | `TIMESTAMPTZ` | Não | — | Data/hora limite de validade (24 horas quando `remember_me = false`; 30 dias quando `remember_me = true`) |
 | `revoked_at` | `TIMESTAMPTZ` | Sim | `NULL` | Preenchido quando rotacionado, no logout ou por comprometimento |
 | `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp de emissão |
 

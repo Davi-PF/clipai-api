@@ -176,7 +176,7 @@ async def test_login_rehashes_password_when_needed(test_settings: Settings) -> N
     service._refresh_repo = AsyncMock()
 
     with patch("app.services.auth_service.needs_password_rehash", return_value=True):
-        response, raw_refresh = await service.login(
+        response, raw_refresh, remember_me = await service.login(
             LoginRequest(email="fallen@clipai.com.br", password="StrongPass!2026"),
             user_agent="pytest",
             ip_address="127.0.0.1",
@@ -184,6 +184,7 @@ async def test_login_rehashes_password_when_needed(test_settings: Settings) -> N
 
     assert response.access_token is not None
     assert raw_refresh
+    assert remember_me is False
     service._user_repo.update_password_hash.assert_awaited_once()
     session.commit.assert_awaited_once()
 
@@ -285,3 +286,99 @@ async def test_resend_and_forgot_password_never_enumerate_users(
     assert "instruções para redefinir" in forgot_resp.message
     email_service.send_verification_email.assert_not_awaited()
     email_service.send_password_reset_email.assert_not_awaited()
+
+
+async def test_login_and_refresh_respect_remember_me_ttl_and_propagation(
+    test_settings: Settings,
+) -> None:
+    """Use 24h TTL when remember_me=False, 30d TTL when True, and preserve across refresh."""
+    service, _session, _email = _build_service(test_settings)
+    user = _make_user(is_email_verified=True)
+    service._user_repo = AsyncMock()
+    service._user_repo.get_by_email.return_value = user
+    service._user_repo.get_by_id.return_value = user
+    service._refresh_repo = AsyncMock()
+    service._refresh_repo.create.side_effect = lambda **kwargs: RefreshToken(
+        id=uuid4(),
+        user_id=kwargs["user_id"],
+        token_hash=kwargs["token_hash"],
+        family_id=kwargs["family_id"],
+        remember_me=kwargs.get("remember_me", False),
+        expires_at=kwargs["expires_at"],
+        created_at=datetime.now(UTC),
+    )
+
+    before = datetime.now(UTC)
+    _resp_session, _raw_session, remember_session = await service.login(
+        LoginRequest(email=user.email, password="StrongPass!2026", remember_me=False),
+        user_agent="pytest",
+        ip_address="127.0.0.1",
+    )
+    assert remember_session is False
+    session_call = service._refresh_repo.create.call_args.kwargs
+    assert session_call["remember_me"] is False
+    assert (
+        timedelta(hours=23, minutes=59)
+        <= session_call["expires_at"] - before
+        <= timedelta(hours=24, minutes=1)
+    )
+
+    before_rem = datetime.now(UTC)
+    _resp_rem, _raw_rem, remember_persisted = await service.login(
+        LoginRequest(email=user.email, password="StrongPass!2026", remember_me=True),
+        user_agent="pytest",
+        ip_address="127.0.0.1",
+    )
+    assert remember_persisted is True
+    rem_call = service._refresh_repo.create.call_args.kwargs
+    assert rem_call["remember_me"] is True
+    assert (
+        timedelta(days=29, hours=23, minutes=59)
+        <= rem_call["expires_at"] - before_rem
+        <= timedelta(days=30, minutes=1)
+    )
+
+    # Refresh preserves remember_me=False
+    now = datetime.now(UTC)
+    service._refresh_repo.get_by_token_hash.return_value = RefreshToken(
+        id=uuid4(),
+        user_id=user.id,
+        token_hash=hash_token("tok-session"),
+        family_id=uuid4(),
+        remember_me=False,
+        expires_at=now + timedelta(hours=12),
+        revoked_at=None,
+    )
+    _ref_s, _new_s, ref_remember_s = await service.refresh(
+        "tok-session", user_agent="pytest", ip_address="127.0.0.1"
+    )
+    assert ref_remember_s is False
+    ref_s_call = service._refresh_repo.create.call_args.kwargs
+    assert ref_s_call["remember_me"] is False
+    assert (
+        timedelta(hours=23, minutes=59)
+        <= ref_s_call["expires_at"] - now
+        <= timedelta(hours=24, minutes=1)
+    )
+
+    # Refresh preserves remember_me=True
+    service._refresh_repo.get_by_token_hash.return_value = RefreshToken(
+        id=uuid4(),
+        user_id=user.id,
+        token_hash=hash_token("tok-remember"),
+        family_id=uuid4(),
+        remember_me=True,
+        expires_at=now + timedelta(days=15),
+        revoked_at=None,
+    )
+    _ref_p, _new_p, ref_remember_p = await service.refresh(
+        "tok-remember", user_agent="pytest", ip_address="127.0.0.1"
+    )
+    assert ref_remember_p is True
+    ref_p_call = service._refresh_repo.create.call_args.kwargs
+    assert ref_p_call["remember_me"] is True
+    assert (
+        timedelta(days=29, hours=23, minutes=59)
+        <= ref_p_call["expires_at"] - now
+        <= timedelta(days=30, minutes=1)
+    )

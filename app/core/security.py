@@ -147,14 +147,22 @@ def create_password_reset_token(
     )
 
 
-def create_2fa_challenge_token(user_id: UUID, settings: Settings) -> str:
+def create_2fa_challenge_token(
+    user_id: UUID,
+    settings: Settings,
+    *,
+    remember_me: bool = False,
+) -> str:
     """Create short-lived (5 min) JWT for 2FA login verification challenge."""
     return create_jwt_token(
         subject=user_id,
         token_type=TokenType.TWO_FA_CHALLENGE,
         expires_delta=timedelta(minutes=5),
         settings=settings,
-        extra_claims={"scope": TokenType.TWO_FA_CHALLENGE.value},
+        extra_claims={
+            "scope": TokenType.TWO_FA_CHALLENGE.value,
+            "remember_me": remember_me,
+        },
     )
 
 

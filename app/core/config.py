@@ -6,6 +6,9 @@ from typing import Literal
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+REFRESH_TOKEN_SESSION_EXPIRE_HOURS = 24
+REFRESH_TOKEN_REMEMBER_EXPIRE_DAYS = 30
+
 
 class Settings(BaseSettings):
     """Typed application settings loaded from environment variables or .env."""
@@ -40,7 +43,14 @@ class Settings(BaseSettings):
     jwt_secret_key: SecretStr
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = Field(default=15, ge=1)
-    refresh_token_expire_days: int = Field(default=7, ge=1)
+    refresh_token_session_expire_hours: int = Field(
+        default=REFRESH_TOKEN_SESSION_EXPIRE_HOURS,
+        ge=1,
+    )
+    refresh_token_remember_expire_days: int = Field(
+        default=REFRESH_TOKEN_REMEMBER_EXPIRE_DAYS,
+        ge=1,
+    )
     email_verification_token_expire_hours: int = Field(default=24, ge=1)
     password_reset_token_expire_minutes: int = Field(default=30, ge=1)
 
