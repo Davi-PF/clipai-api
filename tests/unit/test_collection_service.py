@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -14,6 +15,7 @@ from app.core.exceptions import AppError
 from app.models.clip import Clip
 from app.models.collection import Collection, CollectionClip
 from app.models.user import User
+from app.repositories.collection_repository import CollectionRepository
 from app.schemas.collection import (
     CollectionAddClipRequest,
     CollectionCreateRequest,
@@ -348,3 +350,68 @@ async def test_collection_service_profile_showcase_and_private_collection_guards
         await service.get_collection_detail(priv_coll.id, current_user=other)
     assert forbid_other.value.status_code == 403
     assert forbid_other.value.code == "FORBIDDEN"
+
+
+async def test_collection_service_enforces_max_collections_limit_and_forwards_query() -> None:
+    """Reject collection creation at max_collections_per_user and forward search query q."""
+    session = AsyncMock(spec=AsyncSession)
+    storage = _make_storage_mock()
+    settings = Settings(max_collections_per_user=20)
+    service = CollectionService(session=session, storage_service=storage, settings=settings)
+    owner = _make_user("owner")
+
+    service._collection_repo = AsyncMock()
+    service._collection_repo.count_by_user.return_value = 20
+
+    with pytest.raises(AppError) as limit_err:
+        await service.create_collection(
+            CollectionCreateRequest(title="Coleção 21"),
+            owner,
+        )
+    assert limit_err.value.status_code == 409
+    assert limit_err.value.code == "COLLECTION_LIMIT_REACHED"
+    assert limit_err.value.message == "Você atingiu o limite máximo de 20 coleções."
+    service._collection_repo.create.assert_not_awaited()
+
+    service._collection_repo.list_collections.return_value = ([], 0)
+    service._collection_repo.get_collections_preview_metadata.return_value = {}
+    await service.list_collections(mine=True, q="clutch", current_user=owner)
+    service._collection_repo.list_collections.assert_awaited_once_with(
+        mine=True,
+        author_username=None,
+        q="clutch",
+        current_user_id=owner.id,
+        page=1,
+        page_size=20,
+    )
+
+
+async def test_collection_repository_count_and_title_search_filter() -> None:
+    """Verify CollectionRepository.count_by_user and escaped ILIKE filter on title."""
+    session = AsyncMock(spec=AsyncSession)
+    repo = CollectionRepository(session)
+    user_id = uuid4()
+
+    count_result = MagicMock()
+    count_result.scalar_one.return_value = 7
+    session.execute.return_value = count_result
+
+    assert await repo.count_by_user(user_id) == 7
+
+    list_count_res = MagicMock()
+    list_count_res.scalar_one.return_value = 0
+    list_items_res = MagicMock()
+    list_items_res.scalars.return_value.all.return_value = []
+    session.execute.side_effect = [list_count_res, list_items_res]
+
+    items, total = await repo.list_collections(
+        mine=True,
+        q="100%_clutch",
+        current_user_id=user_id,
+    )
+    assert items == []
+    assert total == 0
+    executed_stmt = session.execute.call_args_list[1].args[0]
+    compiled = executed_stmt.compile(dialect=postgresql.dialect())
+    assert "ILIKE" in str(compiled).upper()
+    assert r"%100\%\_clutch%" in compiled.params.values()
