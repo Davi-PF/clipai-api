@@ -285,9 +285,7 @@ class CollectionRepository:
                 Collection.owner.has(func.lower(User.username) == author_username.strip().lower())
             )
         if q and q.strip():
-            escaped_q = (
-                q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            )
+            escaped_q = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             filters.append(Collection.title.ilike(f"%{escaped_q}%", escape="\\"))
         return filters
 
