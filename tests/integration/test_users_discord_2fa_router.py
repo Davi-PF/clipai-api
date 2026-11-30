@@ -1,7 +1,7 @@
 """End-to-end integration tests for Sprint 4: Profile, R2 Avatar, Discord OAuth2, and 2FA TOTP."""
 
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -395,6 +395,11 @@ async def test_discord_oauth_link_login_and_unlink_password_protection(
         login_body = cb_login.json()
         assert login_body["access_token"]
         assert "clipai_refresh_token" in cb_login.cookies
+        assert f"max-age={30 * 86400}" in cb_login.headers["set-cookie"].lower()
+        discord_records = list(sprint4_env["store"].refresh_tokens.values())
+        assert len(discord_records) == 1
+        assert discord_records[0].remember_me is True
+        assert discord_records[0].expires_at - datetime.now(UTC) > timedelta(days=29)
         assert login_body["user"]["username"] == "coldzera_cs"
         assert login_body["user"]["has_password"] is False
         assert login_body["user"]["discord_linked"] is True
@@ -508,3 +513,81 @@ async def test_2fa_end_to_end_login_challenge_and_backup_code_consumption(
 
         me_after = await client.get("/api/v1/auth/me", headers=headers)
         assert me_after.json()["is_2fa_enabled"] is False
+
+
+async def test_2fa_propagates_remember_me_true_and_false_to_cookie_and_db(
+    sprint4_env: dict[str, Any],
+) -> None:
+    """Propagate remember_me=False and remember_me=True from /login through /2fa/verify."""
+    app = sprint4_env["app"]
+    headers = sprint4_env["headers"]
+    store: _Sprint4Store = sprint4_env["store"]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        setup_resp = await client.post("/api/v1/auth/2fa/setup", headers=headers)
+        totp = pyotp.TOTP(setup_resp.json()["manual_secret"])
+        enable_resp = await client.post(
+            "/api/v1/auth/2fa/enable",
+            headers=headers,
+            json={"code": totp.now()},
+        )
+        backup_codes = enable_resp.json()["backup_codes"]
+
+        # 1. remember_me=False -> session cookie + 24h DB record
+        login_session = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "fallen@clipai.com.br",
+                "password": "StrongPass!2026",
+                "remember_me": False,
+            },
+        )
+        assert login_session.status_code == status.HTTP_200_OK
+        verify_session = await client.post(
+            "/api/v1/auth/2fa/verify-login",
+            json={
+                "challenge_token": login_session.json()["challenge_token"],
+                "code": totp.now(),
+            },
+        )
+        assert verify_session.status_code == status.HTTP_200_OK
+        session_cookie_hdr = verify_session.headers["set-cookie"].lower()
+        assert "max-age=" not in session_cookie_hdr
+        assert "expires=" not in session_cookie_hdr
+        rec_session = next(iter(store.refresh_tokens.values()))
+        assert rec_session.remember_me is False
+        assert (
+            timedelta(hours=23, minutes=59)
+            <= rec_session.expires_at - datetime.now(UTC)
+            <= timedelta(hours=24, minutes=1)
+        )
+
+        # 2. remember_me=True via /2fa/verify alias + backup code -> 30d persistent cookie & DB
+        login_remember = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "fallen@clipai.com.br",
+                "password": "StrongPass!2026",
+                "remember_me": True,
+            },
+        )
+        assert login_remember.status_code == status.HTTP_200_OK
+        verify_remember = await client.post(
+            "/api/v1/auth/2fa/verify",
+            json={
+                "challenge_token": login_remember.json()["challenge_token"],
+                "code": backup_codes[0],
+            },
+        )
+        assert verify_remember.status_code == status.HTTP_200_OK
+        assert f"max-age={30 * 86400}" in verify_remember.headers["set-cookie"].lower()
+        rec_remember = max(store.refresh_tokens.values(), key=lambda rec: rec.expires_at)
+        assert rec_remember.remember_me is True
+        assert (
+            timedelta(days=29, hours=23, minutes=59)
+            <= rec_remember.expires_at - datetime.now(UTC)
+            <= timedelta(days=30, minutes=1)
+        )

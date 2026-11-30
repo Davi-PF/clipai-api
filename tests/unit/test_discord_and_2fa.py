@@ -1,6 +1,6 @@
 """Unit tests for DiscordOAuthService (httpx mocked) and AuthService 2FA & Discord flows."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -11,7 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import AppError
-from app.core.security import create_discord_state_token, decrypt_totp_secret, hash_password
+from app.core.security import (
+    TokenType,
+    create_discord_state_token,
+    create_jwt_token,
+    decode_2fa_challenge_token,
+    decrypt_totp_secret,
+    encrypt_totp_secret,
+    generate_totp_secret,
+    hash_password,
+)
 from app.models.user import User
 from app.schemas.auth import (
     DiscordCallbackRequest,
@@ -365,3 +374,109 @@ async def test_discord_callback_link_and_login_modes(test_settings: Settings) ->
     assert auto_resp.user is not None
     assert auto_remember is True
     assert existing_verified.discord_id == "disc_999"
+
+
+async def test_2fa_and_discord_remember_me_propagation(test_settings: Settings) -> None:
+    """Propagate remember_me through 2FA challenge tokens and default Discord login to True."""
+    session = AsyncMock(spec=AsyncSession)
+    email_service = AsyncMock(spec=EmailService)
+    discord_service = MagicMock(spec=DiscordOAuthService)
+    service = AuthService(
+        session=session,
+        settings=test_settings,
+        email_service=email_service,
+        discord_service=discord_service,
+    )
+    service._user_repo = AsyncMock()
+    service._refresh_repo = AsyncMock()
+
+    secret = generate_totp_secret()
+    user = _make_user(is_2fa_enabled=True, discord_id="disc_2fa")
+    user.totp_secret_encrypted = encrypt_totp_secret(secret, test_settings)
+    service._user_repo.get_by_email.return_value = user
+    service._user_repo.get_by_id.return_value = user
+    service._user_repo.get_by_discord_id.return_value = user
+
+    # 1. Login with remember_me=True embeds claim in challenge token and issues 30d refresh token
+    resp_true, _raw_none, rem_flag = await service.login(
+        LoginRequest(email=user.email, password="StrongPass!2026", remember_me=True),
+        user_agent="pytest",
+        ip_address="127.0.0.1",
+    )
+    assert rem_flag is True
+    assert resp_true.challenge_token is not None
+    assert (
+        decode_2fa_challenge_token(resp_true.challenge_token, settings=test_settings)["remember_me"]
+        is True
+    )
+
+    before = datetime.now(UTC)
+    _v_resp, _v_raw, v_remember = await service.verify_2fa_login(
+        TwoFactorVerifyLoginRequest(
+            challenge_token=resp_true.challenge_token,
+            code=pyotp.TOTP(secret).now(),
+        ),
+        user_agent="pytest",
+        ip_address="127.0.0.1",
+    )
+    assert v_remember is True
+    create_kwargs = service._refresh_repo.create.call_args.kwargs
+    assert create_kwargs["remember_me"] is True
+    assert (
+        timedelta(days=29, hours=23, minutes=59)
+        <= create_kwargs["expires_at"] - before
+        <= timedelta(days=30, minutes=1)
+    )
+
+    # 2. Legacy/claimless challenge token defaults remember_me to False (24h)
+    claimless_token = create_jwt_token(
+        subject=user.id,
+        token_type=TokenType.TWO_FA_CHALLENGE,
+        expires_delta=timedelta(minutes=5),
+        settings=test_settings,
+        extra_claims={"scope": TokenType.TWO_FA_CHALLENGE.value},
+    )
+    before_false = datetime.now(UTC)
+    _f_resp, _f_raw, f_remember = await service.verify_2fa_login(
+        TwoFactorVerifyLoginRequest(
+            challenge_token=claimless_token,
+            code=pyotp.TOTP(secret).now(),
+        ),
+        user_agent="pytest",
+        ip_address="127.0.0.1",
+    )
+    assert f_remember is False
+    create_false_kwargs = service._refresh_repo.create.call_args.kwargs
+    assert create_false_kwargs["remember_me"] is False
+    assert (
+        timedelta(hours=23, minutes=59)
+        <= create_false_kwargs["expires_at"] - before_false
+        <= timedelta(hours=24, minutes=1)
+    )
+
+    # 3. Discord login with 2FA enabled defaults remember_me=True inside challenge token
+    discord_service.exchange_code_for_profile = AsyncMock(
+        return_value=DiscordUserProfile(
+            discord_id="disc_2fa",
+            username="fallen_disc",
+            display_name="FalleN",
+            email=user.email,
+            email_verified=True,
+            avatar_url=None,
+        )
+    )
+    login_state = create_discord_state_token(mode="login", user_id=None, settings=test_settings)
+    disc_resp, disc_refresh, disc_remember = await service.handle_discord_callback(
+        DiscordCallbackRequest(code="code_2fa", state=login_state),
+        current_user=None,
+        user_agent="pytest",
+        ip_address="127.0.0.1",
+    )
+    assert disc_resp.requires_2fa is True
+    assert disc_refresh is None
+    assert disc_remember is True
+    assert disc_resp.challenge_token is not None
+    assert (
+        decode_2fa_challenge_token(disc_resp.challenge_token, settings=test_settings)["remember_me"]
+        is True
+    )

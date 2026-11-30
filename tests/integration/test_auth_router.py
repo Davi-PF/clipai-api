@@ -472,3 +472,97 @@ async def test_rate_limiting_and_validation_errors_in_pt_br(
             await get_verified_user(unverified_user)
         assert verified_exc.value.status_code == status.HTTP_403_FORBIDDEN
         assert verified_exc.value.code == "EMAIL_NOT_VERIFIED"
+
+
+async def test_remember_me_session_vs_persistent_cookie_and_refresh_preservation(
+    auth_test_env: tuple,
+) -> None:
+    """Verify Set-Cookie Max-Age/Expires and DB expires_at for remember_me=False vs True."""
+    application, email_mock, store = auth_test_env
+    async with AsyncClient(
+        transport=ASGITransport(app=application),
+        base_url="http://testserver",
+    ) as client:
+        await _register_and_verify(client, email_mock)
+
+        # 1. Login with remember_me=False: session cookie (no Max-Age/Expires) + ~24h DB TTL
+        before_session = datetime.now(UTC)
+        session_login = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "fallen@clipai.com.br",
+                "password": "StrongPass!2026",
+                "remember_me": False,
+            },
+        )
+        assert session_login.status_code == status.HTTP_200_OK
+        session_cookie_header = session_login.headers["set-cookie"].lower()
+        assert "httponly" in session_cookie_header
+        assert "max-age=" not in session_cookie_header
+        assert "expires=" not in session_cookie_header
+
+        session_records = list(store.refresh_tokens.values())
+        assert len(session_records) == 1
+        assert session_records[0].remember_me is False
+        assert (
+            timedelta(hours=23, minutes=59)
+            <= session_records[0].expires_at - before_session
+            <= timedelta(hours=24, minutes=1)
+        )
+
+        # Rotate session refresh token -> must remain a session cookie (no Max-Age/Expires)
+        client.cookies.set("clipai_refresh_token", session_login.cookies["clipai_refresh_token"])
+        session_refresh = await client.post("/api/v1/auth/refresh")
+        assert session_refresh.status_code == status.HTTP_200_OK
+        rotated_session_header = session_refresh.headers["set-cookie"].lower()
+        assert "max-age=" not in rotated_session_header
+        assert "expires=" not in rotated_session_header
+
+        active_session_records = [
+            rec for rec in store.refresh_tokens.values() if rec.revoked_at is None
+        ]
+        assert len(active_session_records) == 1
+        assert active_session_records[0].remember_me is False
+        assert active_session_records[0].family_id == session_records[0].family_id
+
+        # 2. Login with remember_me=True: persistent cookie (Max-Age=2592000) + ~30d DB TTL
+        before_remember = datetime.now(UTC)
+        remember_login = await client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": "fallen@clipai.com.br",
+                "password": "StrongPass!2026",
+                "remember_me": True,
+            },
+        )
+        assert remember_login.status_code == status.HTTP_200_OK
+        remember_cookie_header = remember_login.headers["set-cookie"].lower()
+        assert "httponly" in remember_cookie_header
+        assert f"max-age={30 * 86400}" in remember_cookie_header
+
+        newest_record = max(store.refresh_tokens.values(), key=lambda rec: rec.created_at)
+        assert newest_record.remember_me is True
+        assert (
+            timedelta(days=29, hours=23, minutes=59)
+            <= newest_record.expires_at - before_remember
+            <= timedelta(days=30, minutes=1)
+        )
+
+        # Rotate persistent refresh token -> must preserve Max-Age=2592000 and remember_me=True
+        client.cookies.set("clipai_refresh_token", remember_login.cookies["clipai_refresh_token"])
+        remember_refresh = await client.post("/api/v1/auth/refresh")
+        assert remember_refresh.status_code == status.HTTP_200_OK
+        rotated_remember_header = remember_refresh.headers["set-cookie"].lower()
+        assert f"max-age={30 * 86400}" in rotated_remember_header
+
+        rotated_record = max(
+            (rec for rec in store.refresh_tokens.values() if rec.revoked_at is None),
+            key=lambda rec: rec.expires_at,
+        )
+        assert rotated_record.remember_me is True
+        assert rotated_record.family_id == newest_record.family_id
+        assert (
+            timedelta(days=29, hours=23, minutes=59)
+            <= rotated_record.expires_at - before_remember
+            <= timedelta(days=30, minutes=1)
+        )
