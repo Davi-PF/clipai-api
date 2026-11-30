@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError
 from app.core.privacy import (
     allowed_profile_collection_privacies,
@@ -41,9 +42,11 @@ class CollectionService:
         self,
         session: AsyncSession,
         storage_service: StorageService,
+        settings: Settings | None = None,
     ) -> None:
         self._session = session
         self._storage = storage_service
+        self._settings = settings or get_settings()
         self._collection_repo = CollectionRepository(session)
         self._clip_repo = ClipRepository(session)
         self._user_repo = UserRepository(session)
@@ -53,6 +56,7 @@ class CollectionService:
         *,
         mine: bool = False,
         author: str | None = None,
+        q: str | None = None,
         page: int = 1,
         page_size: int = 20,
         current_user: User | None = None,
@@ -69,6 +73,7 @@ class CollectionService:
         collections, total = await self._collection_repo.list_collections(
             mine=mine,
             author_username=author,
+            q=q,
             current_user_id=current_user_id,
             page=page,
             page_size=page_size,
@@ -145,7 +150,16 @@ class CollectionService:
         payload: CollectionCreateRequest,
         current_user: User,
     ) -> CollectionSummaryResponse:
-        """Create a new user collection."""
+        """Create a new user collection respecting the per-user limit."""
+        existing_count = await self._collection_repo.count_by_user(current_user.id)
+        max_collections = self._settings.max_collections_per_user
+        if existing_count >= max_collections:
+            raise AppError(
+                status_code=status.HTTP_409_CONFLICT,
+                code="COLLECTION_LIMIT_REACHED",
+                message=f"Você atingiu o limite máximo de {max_collections} coleções.",
+            )
+
         collection = await self._collection_repo.create(
             user_id=current_user.id,
             title=payload.title,

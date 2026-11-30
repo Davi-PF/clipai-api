@@ -62,6 +62,7 @@ Qualquer resposta com status `4xx` ou `5xx` segue estritamente este contrato:
 | `403` | `FORBIDDEN` | `"Você não tem permissão para acessar ou alterar este recurso."` |
 | `404` | `RESOURCE_NOT_FOUND` | `"O recurso solicitado não foi encontrado."` |
 | `409` | `CONFLICT` | `"Já existe um registro com os dados informados."` |
+| `409` | `COLLECTION_LIMIT_REACHED` | `"Você atingiu o limite máximo de 20 coleções."` |
 | `413` | `FILE_TOO_LARGE` | `"O tamanho do arquivo excede o limite máximo permitido."` |
 | `415` | `UNSUPPORTED_MEDIA_TYPE` | `"Formato de arquivo não suportado. Use apenas MP4 ou WebM."` |
 | `422` | `VALIDATION_ERROR` | `"Os dados enviados são inválidos. Verifique os campos e tente novamente."` |
@@ -971,12 +972,13 @@ Registra ou atualiza de forma idempotente (upsert por `(clip_id, session_token)`
 ### 8.1. `GET /api/v1/collections`
 Lista coleções acessíveis ao usuário (com `mine=true` para gerenciar as próprias), respeitando o Teto Global de cada dono e incluindo contagem de clipes visíveis, `cover_thumbnail_url` e até 4 thumbnails de preview.
 - **Auth:** Opcional (obrigatório quando `mine=true`)
-- **Query Params:** `mine` (default `false`), `author` (opcional), `page`, `page_size`
+- **Query Params:** `mine` (default `false`), `author` (opcional), `q` (opcional — busca case-insensitive por título da coleção), `page`, `page_size`
 - **Response `200 OK`:** Envelope paginado de `CollectionSummaryResponse`.
 
 ### 8.2. `POST /api/v1/collections`
-Cria uma nova coleção (playlist) de clipes. Aceita `title` (ou alias `name`), `description`, `privacy` (`public`, `friends` ou `private`; `unlisted` mantido apenas para compatibilidade legada), `show_on_profile` (`boolean`, padrão `false`) e `accent_color` (`#RRGGBB` opcional).
+Cria uma nova coleção (playlist) de clipes. Aceita `title` (ou alias `name`), `description`, `privacy` (`public`, `friends` ou `private`; `unlisted` mantido apenas para compatibilidade legada), `show_on_profile` (`boolean`, padrão `false`) e `accent_color` (`#RRGGBB` opcional). Cada usuário pode possuir no máximo **20 coleções**.
 - **Auth:** Bearer JWT obrigatório (`is_email_verified = true`)
+- **Erros:** `409 COLLECTION_LIMIT_REACHED` (quando o usuário já possui 20 coleções), `403 EMAIL_NOT_VERIFIED`, `422 VALIDATION_ERROR`.
 - **Request Body:**
 ```json
 {

@@ -79,9 +79,10 @@ Aplicáveis tanto a **Clipes** (`clips.privacy`) quanto a **Coleções** (`colle
 | **`friends`** | **Oculto** de buscas e feeds públicos. Visível ao dono em seu painel. | Restrito a usuários autorizados. | Como o grafo de amizades será introduzido no **Pós-MVP (v1.1/v2)**, no **MVP (v1)** itens marcados como `friends` são visíveis **apenas para o próprio autor** (funcionando como privado até o lançamento do módulo de amizades). |
 
 ### 4.5. Coleções (Playlists)
-- **RN-COLL-01:** Um usuário pode criar coleções com título, descrição opcional e nível de privacidade (`public`, `friends`, `unlisted`).
+- **RN-COLL-01:** Um usuário pode criar coleções com título, descrição opcional e nível de privacidade (`public`, `friends`, `private`; `unlisted` legado).
 - **RN-COLL-02:** Uma coleção pode conter qualquer clipe com `status = 'ready'` ao qual o dono da coleção tenha acesso, mantendo a ordenação explícita através do campo `position`.
 - **RN-COLL-03:** Ao visualizar uma coleção de terceiros, clipes individuais cuja privacidade seja restrita ao autor (ex.: `friends` de outro usuário) são filtrados da resposta.
+- **RN-COLL-04 (Limite de Coleções por Usuário):** Cada usuário pode possuir no máximo **20 coleções** (`MAX_COLLECTIONS_PER_USER = 20`). Tentativas de criar acima do limite retornam `409 COLLECTION_LIMIT_REACHED`.
 
 ### 4.6. Curtidas, Favoritos e Visualizações
 - **RN-ENG-01 (Idempotência de Curtidas e Favoritos):** Um usuário autenticado pode curtir (`clip_likes`) e favoritar (`clip_favorites`) um clipe apenas uma vez. Os contadores desnormalizados `likes_count` e `favorites_count` na tabela `clips` são atualizados atomicamente na mesma transação.

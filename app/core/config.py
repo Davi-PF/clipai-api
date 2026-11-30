@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     max_video_duration_seconds: int = Field(default=120, ge=1)
     max_thumbnail_size_bytes: int = Field(default=5_242_880, ge=1)
     max_avatar_size_bytes: int = Field(default=5_242_880, ge=1)
+    max_collections_per_user: int = Field(default=20, ge=1)
 
     # Analytics In-Memory Cache
     analytics_cache_ttl_seconds: int = Field(default=30, ge=0, le=3600)

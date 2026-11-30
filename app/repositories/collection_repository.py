@@ -30,6 +30,11 @@ class CollectionRepository:
         result = await self._session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def count_by_user(self, user_id: UUID) -> int:
+        """Count total collections owned by a user."""
+        stmt = select(func.count(Collection.id)).where(Collection.user_id == user_id)
+        return int((await self._session.execute(stmt)).scalar_one())
+
     async def create(
         self,
         *,
@@ -63,6 +68,7 @@ class CollectionRepository:
         *,
         mine: bool = False,
         author_username: str | None = None,
+        q: str | None = None,
         current_user_id: UUID | None = None,
         page: int = 1,
         page_size: int = 20,
@@ -74,6 +80,7 @@ class CollectionRepository:
         filters = self._build_collection_filters(
             mine=mine,
             author_username=author_username,
+            q=q,
             current_user_id=current_user_id,
         )
         if filters:
@@ -246,6 +253,7 @@ class CollectionRepository:
         *,
         mine: bool,
         author_username: str | None,
+        q: str | None = None,
         current_user_id: UUID | None,
     ) -> list[Any]:
         filters: list[Any] = []
@@ -276,6 +284,9 @@ class CollectionRepository:
             filters.append(
                 Collection.owner.has(func.lower(User.username) == author_username.strip().lower())
             )
+        if q and q.strip():
+            escaped_q = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            filters.append(Collection.title.ilike(f"%{escaped_q}%", escape="\\"))
         return filters
 
     @staticmethod

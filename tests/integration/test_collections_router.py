@@ -286,6 +286,9 @@ class _FakeCollectionRepo:
     async def get_by_id(self, collection_id: UUID) -> Collection | None:
         return self._store.collections.get(collection_id)
 
+    async def count_by_user(self, user_id: UUID) -> int:
+        return sum(1 for c in self._store.collections.values() if c.user_id == user_id)
+
     async def create(
         self,
         *,
@@ -325,6 +328,7 @@ class _FakeCollectionRepo:
         *,
         mine: bool = False,
         author_username: str | None = None,
+        q: str | None = None,
         current_user_id: UUID | None = None,
         page: int = 1,
         page_size: int = 20,
@@ -357,6 +361,9 @@ class _FakeCollectionRepo:
         if author_username and author_username.strip():
             au = author_username.strip().lower()
             items = [c for c in items if c.owner.username.lower() == au]
+        if q and q.strip():
+            needle = q.strip().lower()
+            items = [c for c in items if needle in c.title.lower()]
         items.sort(key=lambda c: c.created_at, reverse=True)
         total = len(items)
         start = (page - 1) * page_size
@@ -1168,3 +1175,61 @@ async def test_profile_collections_global_ceiling_toggle_and_direct_access(
         ).json()
         assert owner_after_toggle["total"] == 2
         assert priv_shown["id"] not in {i["id"] for i in owner_after_toggle["items"]}
+
+
+async def test_collections_search_by_name_and_user_limit(
+    social_test_env: dict[str, Any],
+) -> None:
+    """Filter collections by ?q= and enforce maximum 20 collections per user."""
+    headers = social_test_env["owner_headers"]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=social_test_env["app"]),
+        base_url="http://testserver",
+    ) as client:
+        created_ids: list[str] = []
+        for index in range(1, 21):
+            title = f"Clutches Mirage #{index}" if index % 2 == 0 else f"Aces Valorant #{index}"
+            resp = await client.post(
+                "/api/v1/collections",
+                headers=headers,
+                json={"title": title, "privacy": "public"},
+            )
+            assert resp.status_code == status.HTTP_201_CREATED
+            created_ids.append(resp.json()["id"])
+
+        # Filter by q (case-insensitive)
+        search_res = await client.get(
+            "/api/v1/collections",
+            headers=headers,
+            params={"mine": "true", "q": "mirage", "page_size": 50},
+        )
+        assert search_res.status_code == status.HTTP_200_OK
+        search_payload = search_res.json()
+        assert search_payload["total"] == 10
+        assert all("Mirage" in item["title"] for item in search_payload["items"])
+
+        # 21st collection must be rejected with 409 COLLECTION_LIMIT_REACHED
+        overflow_res = await client.post(
+            "/api/v1/collections",
+            headers=headers,
+            json={"title": "Coleção Excedente 21", "privacy": "public"},
+        )
+        assert overflow_res.status_code == status.HTTP_409_CONFLICT
+        overflow_err = overflow_res.json()["error"]
+        assert overflow_err["code"] == "COLLECTION_LIMIT_REACHED"
+        assert overflow_err["message"] == "Você atingiu o limite máximo de 20 coleções."
+
+        # Deleting one frees a slot for creating a new collection
+        del_res = await client.delete(
+            f"/api/v1/collections/{created_ids[0]}",
+            headers=headers,
+        )
+        assert del_res.status_code == status.HTTP_204_NO_CONTENT
+
+        after_delete_res = await client.post(
+            "/api/v1/collections",
+            headers=headers,
+            json={"title": "Nova Coleção Pós-Exclusão", "privacy": "public"},
+        )
+        assert after_delete_res.status_code == status.HTTP_201_CREATED
