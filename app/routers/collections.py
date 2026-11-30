@@ -5,6 +5,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, get_optional_user, get_verified_user
 from app.models.user import User
@@ -27,9 +28,10 @@ router = APIRouter(prefix="/collections", tags=["Collections"])
 def get_collection_service(
     session: AsyncSession = Depends(get_db),
     storage_service: StorageService = Depends(get_storage_service),
+    settings: Settings = Depends(get_settings),
 ) -> CollectionService:
     """Provide CollectionService dependency."""
-    return CollectionService(session=session, storage_service=storage_service)
+    return CollectionService(session=session, storage_service=storage_service, settings=settings)
 
 
 @router.get(
@@ -40,6 +42,7 @@ def get_collection_service(
 async def list_collections(
     mine: bool = Query(default=False),
     author: str | None = Query(default=None, max_length=30),
+    q: str | None = Query(default=None, max_length=100),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=50),
     current_user: User | None = Depends(get_optional_user),
@@ -49,6 +52,7 @@ async def list_collections(
     return await collection_service.list_collections(
         mine=mine,
         author=author,
+        q=q,
         page=page,
         page_size=page_size,
         current_user=current_user,
