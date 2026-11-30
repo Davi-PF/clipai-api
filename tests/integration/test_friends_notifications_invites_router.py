@@ -349,6 +349,13 @@ class _FakeClipRepo:
     async def get_user_favorited_clip_ids(self, _u: UUID, _ids: list[UUID]) -> set[UUID]:
         return set()
 
+    async def get_user_interaction_clip_ids(
+        self,
+        _u: UUID,
+        _ids: list[UUID],
+    ) -> tuple[set[UUID], set[UUID]]:
+        return set(), set()
+
     async def get_top_highlight_clip_id(
         self,
         *,
