@@ -236,6 +236,7 @@ Quando `is_2fa_enabled = false`, retorna o `access_token` no corpo JSON e define
     "discord_username": null,
     "is_email_verified": true,
     "is_2fa_enabled": false,
+    "is_admin": false,
     "has_password": true,
     "collections_visibility": "public"
   }
@@ -261,6 +262,7 @@ Quando `is_2fa_enabled = false`, retorna o `access_token` no corpo JSON e define
     "discord_username": "fallen_disc",
     "is_email_verified": true,
     "is_2fa_enabled": true,
+    "is_admin": false,
     "has_password": true,
     "collections_visibility": "public"
   }
@@ -470,13 +472,14 @@ Retorna os dados completos do perfil do usuário autenticado, com `display_name`
   "discord_linked_at": "2026-11-22T12:00:00Z",
   "is_email_verified": true,
   "is_2fa_enabled": true,
+  "is_admin": false,
   "has_password": true,
   "created_at": "2026-11-21T22:00:00Z"
 }
 ```
 
 ### 5.2. `PATCH /api/v1/users/me`
-Atualiza `display_name` (até 50 caracteres), `bio` (até 240 caracteres), `avatar_source` (`custom`, `discord` ou `none`) e `collections_visibility` (`public`, `friends` ou `private` — Teto Global de visibilidade de coleções no perfil) do usuário autenticado.
+Atualiza `display_name` (até 50 caracteres), `bio` (até 240 caracteres), `avatar_source` (`custom`, `discord` ou `none`) e `collections_visibility` (`public`, `friends` ou `private` — Teto Global de visibilidade de coleções no perfil) do usuário autenticado. O campo `is_admin` nunca pode ser alterado por este endpoint.
 - **Auth:** Bearer JWT obrigatório
 - **Request Body:**
 ```json
@@ -963,6 +966,35 @@ Registra ou atualiza de forma idempotente (upsert por `(clip_id, session_token)`
   "completed": true
 }
 ```
+
+---
+
+### 7.10. `POST /api/v1/clips/{clip_id}/report`
+Registra uma denúncia contra um clipe pronto (`status = 'ready'`). Impede auto-denúncia e bloqueia duplicidade enquanto já existir uma denúncia `pending` do mesmo usuário para o mesmo clipe.
+- **Auth:** Bearer JWT obrigatório (`is_email_verified = true`, Rate limit: `5 req / 15 minutos` por `user_id`)
+- **Request Body:**
+```json
+{
+  "reason": "inappropriate_content",
+  "description": "Conteúdo ofensivo no áudio do clipe."
+}
+```
+> Valores aceitos em `reason`: `"spam"`, `"inappropriate_content"`, `"harassment"`, `"copyright"` ou `"other"`. `description` é opcional (máx. 500 caracteres).
+- **Response `201 Created` (`ClipReportCreateResponse`):**
+```json
+{
+  "id": "d4e5f6a7-1111-2222-3333-444455556666",
+  "clip_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "clip_title_snapshot": "Clutch 1v4 de AWP na Mirage",
+  "clip_slug_snapshot": "xK9mP2qR7zA",
+  "reason": "inappropriate_content",
+  "description": "Conteúdo ofensivo no áudio do clipe.",
+  "status": "pending",
+  "created_at": "2026-12-03T15:30:00Z",
+  "message": "Denúncia enviada com sucesso. Nossa equipe analisará o conteúdo."
+}
+```
+- **Erros:** `400 BAD_REQUEST` (auto-denúncia), `403 EMAIL_NOT_VERIFIED`, `404 RESOURCE_NOT_FOUND` (clipe inexistente ou não pronto), `409 CONFLICT` (já existe denúncia pendente deste usuário para o clipe), `422 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`.
 
 ---
 
@@ -1493,3 +1525,281 @@ Aceita um link de convite e estabelece diretamente amizade com `status = "accept
 }
 ```
 - **Erros:** `400 BAD_REQUEST` (auto-convite), `404 RESOURCE_NOT_FOUND` (código inválido ou usuário inativo).
+
+---
+
+## 13. Endpoints — Painel Administrativo e Moderação (`/api/v1/admin`)
+
+Todas as rotas sob `/api/v1/admin` exigem autenticação Bearer JWT com `is_active = true` e `is_admin = true` (`Depends(get_admin_user)`). Usuários autenticados sem permissão administrativa recebem HTTP `403 FORBIDDEN` (`"Acesso restrito a administradores."`).
+
+### 13.1. `GET /api/v1/admin/overview`
+Retorna KPIs consolidados da plataforma em tempo real para o dashboard administrativo.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Response `200 OK` (`AdminOverviewResponse`):**
+```json
+{
+  "users": {
+    "total": 1240,
+    "active": 1228,
+    "suspended": 12,
+    "verified": 1150,
+    "with_2fa": 184,
+    "with_discord": 642,
+    "new_last_24h": 18
+  },
+  "clips": {
+    "total": 4820,
+    "ready": 4760,
+    "pending_upload": 14,
+    "failed": 46,
+    "new_last_24h": 95,
+    "total_storage_bytes": 98765432100
+  },
+  "moderation": {
+    "pending_reports_count": 7
+  },
+  "system": {
+    "api_status": "ok",
+    "database": "connected"
+  }
+}
+```
+
+---
+
+### 13.2. `GET /api/v1/admin/analytics`
+Retorna métricas globais da plataforma no período selecionado, série diária contínua, ranking por jogo e top 10 criadores.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Query Params:** `period` (`7d` | `30d` | `90d` | `all`, default: `30d`)
+- **Response `200 OK` (`AdminAnalyticsResponse`):**
+```json
+{
+  "period": "30d",
+  "summary": {
+    "new_users": 210,
+    "new_clips": 680,
+    "total_views": 45200,
+    "total_likes": 6340,
+    "total_favorites": 1490,
+    "avg_retention_pct": 71.4,
+    "completion_rate_pct": 54.8
+  },
+  "daily_series": [
+    {
+      "date": "2026-12-02",
+      "new_users": 8,
+      "new_clips": 24,
+      "views": 1420
+    }
+  ],
+  "by_game": [
+    {
+      "game_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "game_name": "CS2",
+      "clips_count": 320,
+      "total_views": 21400,
+      "avg_retention_pct": 74.2
+    }
+  ],
+  "top_creators": [
+    {
+      "user_id": "550e8400-e29b-41d4-a716-446655440000",
+      "username": "fallen_br",
+      "display_name": "FalleN",
+      "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400.webp",
+      "clips_count": 18,
+      "total_views": 4820,
+      "total_likes": 612
+    }
+  ]
+}
+```
+
+---
+
+### 13.3. `GET /api/v1/admin/reports`
+Lista paginada da fila de denúncias com snapshots preservados, dados atuais do clipe (quando ainda existir), denunciante e revisor.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Query Params:**
+  - `status` (`pending` | `resolved` | `dismissed` | `all`, default: `pending`)
+  - `page` (default: `1`), `page_size` (default: `20`, máx: `50`)
+- **Response `200 OK` (`PaginatedResponse[AdminReportItemResponse]`):**
+```json
+{
+  "items": [
+    {
+      "id": "d4e5f6a7-1111-2222-3333-444455556666",
+      "clip_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+      "clip_title_snapshot": "Clutch 1v4 de AWP na Mirage",
+      "clip_slug_snapshot": "xK9mP2qR7zA",
+      "reason": "inappropriate_content",
+      "description": "Conteúdo ofensivo no áudio do clipe.",
+      "status": "pending",
+      "resolution_note": null,
+      "resolved_at": null,
+      "created_at": "2026-12-03T15:30:00Z",
+      "updated_at": "2026-12-03T15:30:00Z",
+      "clip": {
+        "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+        "slug": "xK9mP2qR7zA",
+        "title": "Clutch 1v4 de AWP na Mirage",
+        "video_url": "https://cdn.clipai.com.br/clips/550e.../9b1d.../video.mp4",
+        "thumbnail_url": "https://cdn.clipai.com.br/clips/550e.../9b1d.../thumb.webp",
+        "privacy": "public",
+        "author": {
+          "id": "550e8400-e29b-41d4-a716-446655440000",
+          "username": "fallen_br",
+          "display_name": "FalleN",
+          "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400.webp"
+        }
+      },
+      "reporter": {
+        "id": "660e8400-e29b-41d4-a716-446655440111",
+        "username": "fer_br",
+        "display_name": "fer",
+        "avatar_url": null
+      },
+      "reviewed_by": null
+    }
+  ],
+  "page": 1,
+  "page_size": 20,
+  "total": 1,
+  "total_pages": 1
+}
+```
+
+---
+
+### 13.4. `PATCH /api/v1/admin/reports/{report_id}`
+Julga uma denúncia pendente aplicando a ação de moderação solicitada.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Request Body:**
+```json
+{
+  "action": "resolve_hide_clip",
+  "resolution_note": "Clipe movido para não listado por violar diretrizes de áudio."
+}
+```
+> Valores aceitos em `action`:
+> - `"dismiss"`: marca apenas esta denúncia como `dismissed`.
+> - `"resolve_hide_clip"`: altera `clip.privacy = "unlisted"` (se existir) e marca esta e demais denúncias `pending` do mesmo clipe como `resolved`.
+> - `"resolve_delete_clip"`: marca esta e demais denúncias `pending` do mesmo clipe como `resolved`, exclui o clipe do banco e remove vídeo e thumbnail do Cloudflare R2.
+- **Response `200 OK`:** `AdminReportItemResponse` atualizado.
+- **Erros:** `400 BAD_REQUEST` (denúncia já analisada), `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`.
+
+---
+
+### 13.5. `GET /api/v1/admin/clips`
+Lista paginada global de clipes (todos os status e privacidades) com contagem de denúncias pendentes.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Query Params:** `q` (opcional), `privacy` (`public` | `friends` | `unlisted`), `status` (`pending_upload` | `ready` | `failed`), `page`, `page_size`
+- **Response `200 OK` (`PaginatedResponse[AdminClipItemResponse]`):**
+```json
+{
+  "items": [
+    {
+      "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+      "slug": "xK9mP2qR7zA",
+      "title": "Clutch 1v4 de AWP na Mirage",
+      "status": "ready",
+      "privacy": "public",
+      "video_url": "https://cdn.clipai.com.br/clips/550e.../9b1d.../video.mp4",
+      "thumbnail_url": "https://cdn.clipai.com.br/clips/550e.../9b1d.../thumb.webp",
+      "file_size_bytes": 48234496,
+      "duration_seconds": 34.5,
+      "views_count": 128,
+      "likes_count": 24,
+      "favorites_count": 7,
+      "pending_reports_count": 2,
+      "author": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "username": "fallen_br",
+        "display_name": "FalleN",
+        "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400.webp"
+      },
+      "game": {
+        "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "name": "CS2",
+        "slug": "cs2"
+      },
+      "created_at": "2026-11-21T22:05:00Z",
+      "updated_at": "2026-11-21T22:06:10Z"
+    }
+  ],
+  "page": 1,
+  "page_size": 20,
+  "total": 1,
+  "total_pages": 1
+}
+```
+
+---
+
+### 13.6. `PATCH /api/v1/admin/clips/{clip_id}/privacy`
+Altera forçadamente a privacidade de qualquer clipe pela moderação.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Request Body:**
+```json
+{
+  "privacy": "unlisted"
+}
+```
+- **Response `200 OK`:** `AdminClipItemResponse` atualizado.
+- **Erros:** `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`.
+
+---
+
+### 13.7. `DELETE /api/v1/admin/clips/{clip_id}`
+Exclui definitivamente o clipe do banco de dados, marca denúncias pendentes associadas como `resolved` e remove os arquivos de vídeo e thumbnail do Cloudflare R2.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Response `204 No Content`**
+- **Erros:** `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`.
+
+---
+
+### 13.8. `GET /api/v1/admin/users`
+Lista paginada global de contas de usuários com busca por `username`, `display_name` ou `email`, filtro por `is_active` e contagens de clipes e denúncias.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Query Params:** `q` (opcional), `is_active` (`boolean`, opcional), `page`, `page_size`
+- **Response `200 OK` (`PaginatedResponse[AdminUserItemResponse]`):**
+```json
+{
+  "items": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "username": "fallen_br",
+      "email": "gabriel@exemplo.com.br",
+      "display_name": "FalleN",
+      "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400.webp",
+      "is_active": true,
+      "is_email_verified": true,
+      "is_2fa_enabled": true,
+      "is_admin": false,
+      "discord_linked": true,
+      "discord_username": "fallen_disc",
+      "clips_count": 12,
+      "reports_count": 1,
+      "created_at": "2026-11-21T22:00:00Z"
+    }
+  ],
+  "page": 1,
+  "page_size": 20,
+  "total": 1,
+  "total_pages": 1
+}
+```
+
+---
+
+### 13.9. `PATCH /api/v1/admin/users/{user_id}/status`
+Suspende (`is_active: false`) ou reativa (`is_active: true`) uma conta de usuário. Ao suspender, revoga imediatamente todos os `refresh_tokens` ativos desse usuário. Impede auto-suspensão (`400 BAD_REQUEST`) e suspensão de outro administrador (`403 FORBIDDEN`).
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Request Body:**
+```json
+{
+  "is_active": false
+}
+```
+- **Response `200 OK`:** `AdminUserItemResponse` atualizado.
+- **Erros:** `400 BAD_REQUEST` (auto-suspensão), `403 FORBIDDEN` (tentativa de suspender outro admin), `404 RESOURCE_NOT_FOUND`.

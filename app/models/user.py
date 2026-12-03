@@ -79,6 +79,12 @@ class User(TimestampMixin, Base):
         default=True,
         server_default=text("true"),
     )
+    is_admin: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default=sa.text("false"),
+    )
     # Discord OAuth2 integration
     discord_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     discord_username: Mapped[str | None] = mapped_column(String(100), nullable=True)
