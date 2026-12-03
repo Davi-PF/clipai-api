@@ -17,6 +17,7 @@ O banco de dados do **CLIPAÍ** utiliza **PostgreSQL 16+** (hospedado em Neon ou
 ```mermaid
 erDiagram
     users ||--o{ refresh_tokens : "possui"
+    users ||--o{ desktop_auth_codes : "autoriza_desktop"
     users ||--o{ clips : "publica"
     users ||--o{ collections : "cria"
     users ||--o{ clip_likes : "curte"
@@ -77,6 +78,15 @@ erDiagram
         boolean remember_me
         timestamptz expires_at
         timestamptz revoked_at
+        timestamptz created_at
+    }
+
+    desktop_auth_codes {
+        uuid id PK
+        uuid user_id FK
+        varchar code_hash UK
+        timestamptz expires_at
+        timestamptz used_at
         timestamptz created_at
     }
 
@@ -425,6 +435,20 @@ Caixa de notificações genérica voltada ao usuário destinatário (`user_id`),
 
 ---
 
+### 3.15. `desktop_auth_codes`
+Armazena códigos temporários de uso único (TTL de **60 segundos**) emitidos para autenticação do aplicativo nativo `clipai-desktop` (Tauri v2) via Deep Link (`clipai://`). Nunca armazena o código em texto puro.
+
+| Coluna | Tipo PostgreSQL | Nulo? | Default | Constraints / Observações |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `UUID` | Não | `gen_random_uuid()` | `PRIMARY KEY` |
+| `user_id` | `UUID` | Não | — | `FOREIGN KEY REFERENCES users(id) ON DELETE CASCADE` |
+| `code_hash` | `VARCHAR(64)` | Não | — | `UNIQUE` (`ix_desktop_auth_codes_code_hash`) — Hash SHA-256 hex do código gerado via CSPRNG |
+| `expires_at` | `TIMESTAMPTZ` | Não | — | Data/hora limite de validade (`created_at + 60 segundos`) |
+| `used_at` | `TIMESTAMPTZ` | Sim | `NULL` | Preenchido atomicamente no consumo (`UPDATE ... WHERE used_at IS NULL AND expires_at > now() RETURNING ...`) |
+| `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp de emissão do código |
+
+---
+
 ## 4. Schema do Campo `technical_metadata` (`JSONB`)
 
 A coluna `clips.technical_metadata` armazena propriedades de codificação e resolução extraídas do vídeo no cliente (e extensíveis no Pós-MVP com dados de transcodificação HLS/FFprobe). O payload é validado via Pydantic v2 (`TechnicalMetadataSchema`) antes de ser persistido.
@@ -530,4 +554,8 @@ CREATE INDEX ix_notifications_user_read_created
     ON notifications (user_id, is_read, created_at DESC);
 CREATE INDEX ix_notifications_user_created ON notifications (user_id, created_at DESC);
 CREATE INDEX ix_notifications_entity_id ON notifications (entity_id);
+
+-- 9. Ponte de Autenticação Desktop: lookup rápido por hash SHA-256 e por usuário
+CREATE UNIQUE INDEX ix_desktop_auth_codes_code_hash ON desktop_auth_codes (code_hash);
+CREATE INDEX ix_desktop_auth_codes_user_id ON desktop_auth_codes (user_id);
 ```
