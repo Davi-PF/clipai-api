@@ -16,8 +16,16 @@ from app.core.security import (
     hash_password,
     hash_token,
 )
+from app.models.desktop_auth_code import DesktopAuthCode
 from app.models.user import RefreshToken, User
-from app.schemas.auth import LoginRequest, RegisterRequest, ResetPasswordRequest
+from app.schemas.auth import (
+    DesktopAuthExchangeRequest,
+    DesktopLogoutRequest,
+    DesktopRefreshRequest,
+    LoginRequest,
+    RegisterRequest,
+    ResetPasswordRequest,
+)
 from app.services.auth_service import AuthService
 from app.services.email_service import EmailService
 
@@ -382,3 +390,183 @@ async def test_login_and_refresh_respect_remember_me_ttl_and_propagation(
         <= ref_p_call["expires_at"] - now
         <= timedelta(days=30, minutes=1)
     )
+
+
+async def test_desktop_code_creation_stores_only_sha256_hash(test_settings: Settings) -> None:
+    """Persist SHA-256 hash with 60s TTL and return plaintext code once."""
+    service, session, _email = _build_service(test_settings)
+    user = _make_user(is_email_verified=True)
+    service._desktop_code_repo = AsyncMock()
+
+    before = datetime.now(UTC)
+    response = await service.create_desktop_code(user)
+
+    assert len(response.code) >= 43
+    assert response.expires_in == 60
+    create_kwargs = service._desktop_code_repo.create.call_args.kwargs
+    assert create_kwargs["user_id"] == user.id
+    assert create_kwargs["code_hash"] == hash_token(response.code)
+    assert create_kwargs["code_hash"] != response.code
+    assert timedelta(seconds=55) <= create_kwargs["expires_at"] - before <= timedelta(seconds=65)
+    session.commit.assert_awaited_once()
+
+
+async def test_exchange_desktop_code_happy_path_and_rejections(test_settings: Settings) -> None:
+    """Exchange single-use code for tokens + user and reject used/expired/invalid codes."""
+    service, session, _email = _build_service(test_settings)
+    user = _make_user(is_email_verified=True)
+    now = datetime.now(UTC)
+    plain_code = "valid-desktop-code-token"
+    code_hash = hash_token(plain_code)
+    consumed_record = DesktopAuthCode(
+        id=uuid4(),
+        user_id=user.id,
+        code_hash=code_hash,
+        expires_at=now + timedelta(seconds=60),
+        used_at=now,
+    )
+
+    service._desktop_code_repo = AsyncMock()
+    service._desktop_code_repo.consume_atomic.return_value = consumed_record
+    service._user_repo = AsyncMock()
+    service._user_repo.get_by_id.return_value = user
+    service._refresh_repo = AsyncMock()
+
+    exchange_resp = await service.exchange_desktop_code(
+        DesktopAuthExchangeRequest(code=plain_code),
+        user_agent="clipai-desktop/0.1.0",
+        ip_address="127.0.0.1",
+    )
+
+    assert exchange_resp.access_token
+    assert exchange_resp.refresh_token
+    assert exchange_resp.token_type == "bearer"
+    assert exchange_resp.expires_in == test_settings.access_token_expire_minutes * 60
+    assert exchange_resp.user.id == user.id
+    assert exchange_resp.user.email == user.email
+    refresh_kwargs = service._refresh_repo.create.call_args.kwargs
+    assert refresh_kwargs["remember_me"] is True
+    assert refresh_kwargs["token_hash"] == hash_token(exchange_resp.refresh_token)
+    session.commit.assert_awaited_once()
+
+    # Rejection 1: already used
+    service._desktop_code_repo.consume_atomic.return_value = None
+    service._desktop_code_repo.get_by_code_hash.return_value = DesktopAuthCode(
+        id=uuid4(),
+        user_id=user.id,
+        code_hash=code_hash,
+        expires_at=now + timedelta(seconds=30),
+        used_at=now - timedelta(seconds=5),
+    )
+    with pytest.raises(AppError) as used_exc:
+        await service.exchange_desktop_code(
+            DesktopAuthExchangeRequest(code=plain_code),
+            user_agent="clipai-desktop/0.1.0",
+            ip_address="127.0.0.1",
+        )
+    assert used_exc.value.status_code == 400
+    assert used_exc.value.code == "INVALID_DESKTOP_CODE"
+    assert "já foi utilizado" in used_exc.value.message
+
+    # Rejection 2: expired
+    service._desktop_code_repo.get_by_code_hash.return_value = DesktopAuthCode(
+        id=uuid4(),
+        user_id=user.id,
+        code_hash=code_hash,
+        expires_at=now - timedelta(seconds=5),
+        used_at=None,
+    )
+    with pytest.raises(AppError) as expired_exc:
+        await service.exchange_desktop_code(
+            DesktopAuthExchangeRequest(code=plain_code),
+            user_agent="clipai-desktop/0.1.0",
+            ip_address="127.0.0.1",
+        )
+    assert expired_exc.value.status_code == 400
+    assert expired_exc.value.code == "INVALID_DESKTOP_CODE"
+    assert "expirou" in expired_exc.value.message
+
+    # Rejection 3: unknown code
+    service._desktop_code_repo.get_by_code_hash.return_value = None
+    with pytest.raises(AppError) as unknown_exc:
+        await service.exchange_desktop_code(
+            DesktopAuthExchangeRequest(code="missing-code"),
+            user_agent="clipai-desktop/0.1.0",
+            ip_address="127.0.0.1",
+        )
+    assert unknown_exc.value.status_code == 400
+    assert unknown_exc.value.code == "INVALID_DESKTOP_CODE"
+
+    # Rejection 4: inactive user
+    inactive_user = _make_user(is_email_verified=True, is_active=False)
+    service._desktop_code_repo.consume_atomic.return_value = consumed_record
+    service._user_repo.get_by_id.return_value = inactive_user
+    with pytest.raises(AppError) as inactive_exc:
+        await service.exchange_desktop_code(
+            DesktopAuthExchangeRequest(code=plain_code),
+            user_agent="clipai-desktop/0.1.0",
+            ip_address="127.0.0.1",
+        )
+    assert inactive_exc.value.status_code == 400
+    assert inactive_exc.value.code == "INVALID_DESKTOP_CODE"
+
+
+async def test_desktop_refresh_rotation_reuse_detection_and_logout(
+    test_settings: Settings,
+) -> None:
+    """Verify desktop refresh rotates token, enforces reuse detection, and logout revokes."""
+    service, session, _email = _build_service(test_settings)
+    user = _make_user(is_email_verified=True)
+    now = datetime.now(UTC)
+    family_id = uuid4()
+    active_record = RefreshToken(
+        id=uuid4(),
+        user_id=user.id,
+        token_hash=hash_token("desktop-refresh-1"),
+        family_id=family_id,
+        remember_me=True,
+        expires_at=now + timedelta(days=30),
+        revoked_at=None,
+    )
+
+    service._user_repo = AsyncMock()
+    service._user_repo.get_by_id.return_value = user
+    service._refresh_repo = AsyncMock()
+    service._refresh_repo.get_by_token_hash.return_value = active_record
+    service._refresh_repo.create.return_value = RefreshToken(
+        id=uuid4(),
+        user_id=user.id,
+        token_hash=hash_token("desktop-refresh-2"),
+        family_id=family_id,
+        remember_me=True,
+        expires_at=now + timedelta(days=30),
+        created_at=now,
+    )
+
+    refreshed = await service.desktop_refresh(
+        DesktopRefreshRequest(refresh_token="desktop-refresh-1"),
+        user_agent="clipai-desktop/0.1.0",
+        ip_address="127.0.0.1",
+    )
+    assert refreshed.access_token
+    assert refreshed.refresh_token != "desktop-refresh-1"
+    assert refreshed.token_type == "bearer"
+    assert refreshed.expires_in == test_settings.access_token_expire_minutes * 60
+    service._refresh_repo.revoke_and_replace.assert_awaited_once()
+
+    # Reuse of rotated desktop refresh token revokes entire family
+    active_record.revoked_at = now
+    with pytest.raises(AppError) as reuse_exc:
+        await service.desktop_refresh(
+            DesktopRefreshRequest(refresh_token="desktop-refresh-1"),
+            user_agent="clipai-desktop/0.1.0",
+            ip_address="127.0.0.1",
+        )
+    assert reuse_exc.value.status_code == 401
+    assert reuse_exc.value.code == "INVALID_TOKEN"
+    service._refresh_repo.revoke_family.assert_awaited_once()
+    assert service._refresh_repo.revoke_family.call_args.args[0] == family_id
+
+    await service.desktop_logout(DesktopLogoutRequest(refresh_token="desktop-refresh-2"))
+    service._refresh_repo.revoke_by_token_hash.assert_awaited_once()
+    assert session.commit.await_count >= 3

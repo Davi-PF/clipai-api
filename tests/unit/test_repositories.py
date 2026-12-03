@@ -6,7 +6,9 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.desktop_auth_code import DesktopAuthCode
 from app.models.user import RefreshToken, User
+from app.repositories.desktop_auth_code_repository import DesktopAuthCodeRepository
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 
@@ -128,4 +130,52 @@ async def test_refresh_token_repository_queries_and_revocations() -> None:
     await repo.revoke_family(token.family_id, revoked_at=now)
     await repo.revoke_all_for_user(token.user_id, revoked_at=now)
 
+    session.commit.assert_not_awaited()
+
+
+async def test_desktop_auth_code_repository_queries_and_atomic_consume() -> None:
+    """Verify DesktopAuthCodeRepository creates, looks up, and atomically consumes codes."""
+    session = AsyncMock(spec=AsyncSession)
+    session.add = MagicMock()
+    repo = DesktopAuthCodeRepository(session)
+
+    now = datetime.now(UTC)
+    code_hash = "d" * 64
+    record = DesktopAuthCode(
+        id=uuid4(),
+        user_id=uuid4(),
+        code_hash=code_hash,
+        expires_at=now + timedelta(seconds=60),
+    )
+    assert record.is_used is False
+
+    created = await repo.create(
+        user_id=record.user_id,
+        code_hash=code_hash,
+        expires_at=record.expires_at,
+    )
+    assert created.code_hash == code_hash
+    session.add.assert_called_once()
+    session.flush.assert_awaited()
+
+    lookup_result = MagicMock()
+    lookup_result.scalar_one_or_none.return_value = record
+    consumed_record = DesktopAuthCode(
+        id=record.id,
+        user_id=record.user_id,
+        code_hash=code_hash,
+        expires_at=record.expires_at,
+        used_at=now,
+    )
+    assert consumed_record.is_used is True
+
+    consume_hit_result = MagicMock()
+    consume_hit_result.scalar_one_or_none.return_value = consumed_record
+    consume_miss_result = MagicMock()
+    consume_miss_result.scalar_one_or_none.return_value = None
+    session.execute.side_effect = [lookup_result, consume_hit_result, consume_miss_result]
+
+    assert await repo.get_by_code_hash(code_hash) is record
+    assert await repo.consume_atomic(code_hash, now=now) is consumed_record
+    assert await repo.consume_atomic(code_hash, now=now) is None
     session.commit.assert_not_awaited()

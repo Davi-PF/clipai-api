@@ -13,8 +13,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.core.database import get_db
 from app.core.dependencies import get_verified_user
-from app.core.security import create_jwt_token
+from app.core.security import create_jwt_token, hash_token
 from app.main import create_app
+from app.models.desktop_auth_code import DesktopAuthCode
 from app.models.user import RefreshToken, User
 from app.routers.auth import get_email_service
 from app.services.email_service import EmailService
@@ -26,6 +27,7 @@ class _InMemoryAuthStore:
     def __init__(self) -> None:
         self.users: dict[UUID, User] = {}
         self.refresh_tokens: dict[UUID, RefreshToken] = {}
+        self.desktop_auth_codes: dict[UUID, DesktopAuthCode] = {}
 
 
 class _FakeUserRepository:
@@ -140,6 +142,46 @@ class _FakeRefreshTokenRepository:
                 token.revoked_at = revoked_at
 
 
+class _FakeDesktopAuthCodeRepository:
+    def __init__(self, store: _InMemoryAuthStore, _session: AsyncSession) -> None:
+        self._store = store
+
+    async def create(
+        self,
+        *,
+        user_id: UUID,
+        code_hash: str,
+        expires_at: datetime,
+    ) -> DesktopAuthCode:
+        record = DesktopAuthCode(
+            id=uuid4(),
+            user_id=user_id,
+            code_hash=code_hash,
+            expires_at=expires_at,
+            created_at=datetime.now(UTC),
+        )
+        self._store.desktop_auth_codes[record.id] = record
+        return record
+
+    async def get_by_code_hash(self, code_hash: str) -> DesktopAuthCode | None:
+        return next(
+            (c for c in self._store.desktop_auth_codes.values() if c.code_hash == code_hash),
+            None,
+        )
+
+    async def consume_atomic(
+        self,
+        code_hash: str,
+        *,
+        now: datetime,
+    ) -> DesktopAuthCode | None:
+        record = await self.get_by_code_hash(code_hash)
+        if record is None or record.used_at is not None or record.expires_at <= now:
+            return None
+        record.used_at = now
+        return record
+
+
 @pytest.fixture
 def auth_test_env(
     test_settings: Settings,
@@ -154,8 +196,15 @@ def auth_test_env(
     def _refresh_repo_factory(session: AsyncSession) -> _FakeRefreshTokenRepository:
         return _FakeRefreshTokenRepository(store, session)
 
+    def _desktop_code_repo_factory(session: AsyncSession) -> _FakeDesktopAuthCodeRepository:
+        return _FakeDesktopAuthCodeRepository(store, session)
+
     monkeypatch.setattr("app.services.auth_service.UserRepository", _user_repo_factory)
     monkeypatch.setattr("app.services.auth_service.RefreshTokenRepository", _refresh_repo_factory)
+    monkeypatch.setattr(
+        "app.services.auth_service.DesktopAuthCodeRepository",
+        _desktop_code_repo_factory,
+    )
     monkeypatch.setattr("app.core.dependencies.UserRepository", _user_repo_factory)
 
     email_mock = AsyncMock(spec=EmailService)
@@ -566,3 +615,205 @@ async def test_remember_me_session_vs_persistent_cookie_and_refresh_preservation
             <= rotated_record.expires_at - before_remember
             <= timedelta(days=30, minutes=1)
         )
+
+
+async def test_desktop_auth_bridge_code_exchange_refresh_and_logout_flow(
+    auth_test_env: tuple,
+) -> None:
+    """Verify full desktop auth bridge lifecycle without weakening web HttpOnly cookies."""
+    application, email_mock, store = auth_test_env
+    async with AsyncClient(
+        transport=ASGITransport(app=application),
+        base_url="http://testserver",
+    ) as client:
+        # 1. /desktop/code requires authentication
+        unauth_code = await client.post("/api/v1/auth/desktop/code")
+        assert unauth_code.status_code == status.HTTP_401_UNAUTHORIZED
+        assert unauth_code.json()["error"]["code"] == "INVALID_TOKEN"
+
+        await _register_and_verify(client, email_mock)
+        login_resp = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "fallen@clipai.com.br", "password": "StrongPass!2026"},
+        )
+        web_access_token = login_resp.json()["access_token"]
+        headers = {"Authorization": f"Bearer {web_access_token}"}
+
+        # 2. Generate single-use desktop code (only SHA-256 hash persisted)
+        code_resp = await client.post("/api/v1/auth/desktop/code", headers=headers)
+        assert code_resp.status_code == status.HTTP_200_OK
+        code_data = code_resp.json()
+        plain_code = code_data["code"]
+        assert plain_code
+        assert code_data["expires_in"] == 60
+        assert len(store.desktop_auth_codes) == 1
+        stored_code = next(iter(store.desktop_auth_codes.values()))
+        assert stored_code.code_hash == hash_token(plain_code)
+        assert stored_code.code_hash != plain_code
+
+        # 3. Exchange code -> returns access_token, refresh_token, user matching /auth/me, no cookie
+        exchange_resp = await client.post(
+            "/api/v1/auth/desktop/exchange",
+            json={"code": plain_code},
+            headers={"User-Agent": "clipai-desktop/0.1.0"},
+        )
+        assert exchange_resp.status_code == status.HTTP_200_OK
+        assert "set-cookie" not in {k.lower() for k in exchange_resp.headers}
+        exchange_data = exchange_resp.json()
+        assert exchange_data["access_token"]
+        assert exchange_data["refresh_token"]
+        assert exchange_data["token_type"] == "bearer"
+        assert exchange_data["expires_in"] == 900
+
+        me_resp = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {exchange_data['access_token']}"},
+        )
+        assert me_resp.status_code == status.HTTP_200_OK
+        assert exchange_data["user"] == me_resp.json()
+
+        # 4. Single-use enforcement: second exchange of same code fails with 400
+        reused_code_resp = await client.post(
+            "/api/v1/auth/desktop/exchange",
+            json={"code": plain_code},
+        )
+        assert reused_code_resp.status_code == status.HTTP_400_BAD_REQUEST
+        assert reused_code_resp.json()["error"]["code"] == "INVALID_DESKTOP_CODE"
+        assert "já foi utilizado" in reused_code_resp.json()["error"]["message"]
+
+        # 5. Desktop refresh rotates token and reuse detection revokes entire family
+        first_desktop_refresh = exchange_data["refresh_token"]
+        refresh_resp = await client.post(
+            "/api/v1/auth/desktop/refresh",
+            json={"refresh_token": first_desktop_refresh},
+        )
+        assert refresh_resp.status_code == status.HTTP_200_OK
+        assert "set-cookie" not in {k.lower() for k in refresh_resp.headers}
+        refresh_data = refresh_resp.json()
+        second_desktop_refresh = refresh_data["refresh_token"]
+        assert refresh_data["access_token"]
+        assert second_desktop_refresh != first_desktop_refresh
+        assert refresh_data["token_type"] == "bearer"
+        assert refresh_data["expires_in"] == 900
+
+        # Web /auth/refresh must still reject JSON body without HttpOnly cookie
+        web_client = AsyncClient(
+            transport=ASGITransport(app=application),
+            base_url="http://testserver",
+        )
+        async with web_client:
+            web_refresh_without_cookie = await web_client.post(
+                "/api/v1/auth/refresh",
+                json={"refresh_token": second_desktop_refresh},
+            )
+            assert web_refresh_without_cookie.status_code == status.HTTP_401_UNAUTHORIZED
+
+        # Reuse of first desktop refresh token revokes family (including second token)
+        reuse_refresh_resp = await client.post(
+            "/api/v1/auth/desktop/refresh",
+            json={"refresh_token": first_desktop_refresh},
+        )
+        assert reuse_refresh_resp.status_code == status.HTTP_401_UNAUTHORIZED
+        assert reuse_refresh_resp.json()["error"]["code"] == "INVALID_TOKEN"
+
+        compromised_resp = await client.post(
+            "/api/v1/auth/desktop/refresh",
+            json={"refresh_token": second_desktop_refresh},
+        )
+        assert compromised_resp.status_code == status.HTTP_401_UNAUTHORIZED
+        assert compromised_resp.json()["error"]["code"] == "INVALID_TOKEN"
+
+        # 6. Fresh desktop session + idempotent /desktop/logout
+        second_code = (await client.post("/api/v1/auth/desktop/code", headers=headers)).json()[
+            "code"
+        ]
+        second_exchange = (
+            await client.post("/api/v1/auth/desktop/exchange", json={"code": second_code})
+        ).json()
+        fresh_refresh = second_exchange["refresh_token"]
+
+        logout_resp = await client.post(
+            "/api/v1/auth/desktop/logout",
+            json={"refresh_token": fresh_refresh},
+        )
+        assert logout_resp.status_code == status.HTTP_204_NO_CONTENT
+
+        idempotent_logout = await client.post(
+            "/api/v1/auth/desktop/logout",
+            json={"refresh_token": fresh_refresh},
+        )
+        assert idempotent_logout.status_code == status.HTTP_204_NO_CONTENT
+
+        after_logout_refresh = await client.post(
+            "/api/v1/auth/desktop/refresh",
+            json={"refresh_token": fresh_refresh},
+        )
+        assert after_logout_refresh.status_code == status.HTTP_401_UNAUTHORIZED
+
+
+async def test_desktop_auth_bridge_rejections_and_rate_limits(
+    auth_test_env: tuple,
+) -> None:
+    """Verify expired/unknown/blank desktop codes and rate limits on code & exchange."""
+    application, email_mock, store = auth_test_env
+    async with AsyncClient(
+        transport=ASGITransport(app=application),
+        base_url="http://testserver",
+    ) as client:
+        await _register_and_verify(client, email_mock)
+        login_resp = await client.post(
+            "/api/v1/auth/login",
+            json={"email": "fallen@clipai.com.br", "password": "StrongPass!2026"},
+        )
+        headers = {"Authorization": f"Bearer {login_resp.json()['access_token']}"}
+
+        # Expired code fails with 400 INVALID_DESKTOP_CODE
+        code_resp = await client.post("/api/v1/auth/desktop/code", headers=headers)
+        expired_plain = code_resp.json()["code"]
+        stored = next(iter(store.desktop_auth_codes.values()))
+        stored.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+        expired_exchange = await client.post(
+            "/api/v1/auth/desktop/exchange",
+            json={"code": expired_plain},
+            headers={"X-Forwarded-For": "10.0.0.1"},
+        )
+        assert expired_exchange.status_code == status.HTTP_400_BAD_REQUEST
+        assert expired_exchange.json()["error"]["code"] == "INVALID_DESKTOP_CODE"
+        assert "expirou" in expired_exchange.json()["error"]["message"]
+
+        # Blank whitespace code fails 422 VALIDATION_ERROR
+        blank_exchange = await client.post(
+            "/api/v1/auth/desktop/exchange",
+            json={"code": "   "},
+            headers={"X-Forwarded-For": "10.0.0.1"},
+        )
+        assert blank_exchange.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert blank_exchange.json()["error"]["code"] == "VALIDATION_ERROR"
+
+        # Strict rate limit on /desktop/exchange (5 req/min per IP -> 6th returns 429)
+        for _ in range(3):
+            resp = await client.post(
+                "/api/v1/auth/desktop/exchange",
+                json={"code": "unknown-code"},
+                headers={"X-Forwarded-For": "10.0.0.1"},
+            )
+            assert resp.status_code == status.HTTP_400_BAD_REQUEST
+
+        limited_exchange = await client.post(
+            "/api/v1/auth/desktop/exchange",
+            json={"code": "unknown-code"},
+            headers={"X-Forwarded-For": "10.0.0.1"},
+        )
+        assert limited_exchange.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert limited_exchange.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
+        assert "retry-after" in limited_exchange.headers
+
+        # User rate limit on /desktop/code (10 req/min -> 11th returns 429)
+        for _ in range(9):
+            ok_code = await client.post("/api/v1/auth/desktop/code", headers=headers)
+            assert ok_code.status_code == status.HTTP_200_OK
+
+        limited_code = await client.post("/api/v1/auth/desktop/code", headers=headers)
+        assert limited_code.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert limited_code.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
