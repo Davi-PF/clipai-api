@@ -1,0 +1,587 @@
+"""Unit tests for RBAC admin guard, ClipReport, ReportService, AdminRepository, and AdminService."""
+
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.cache import UserScopedTTLCache
+from app.core.dependencies import get_admin_user
+from app.core.exceptions import AppError
+from app.models.clip import Clip
+from app.models.game import Game
+from app.models.report import ClipReport
+from app.models.user import User
+from app.repositories.admin_repository import (
+    AdminRepository,
+    ClipsOverviewStats,
+    PlatformGameStat,
+    PlatformSummaryStats,
+    TopCreatorStat,
+    UsersOverviewStats,
+)
+from app.repositories.report_repository import ReportRepository
+from app.schemas.admin import (
+    AdminClipPrivacyUpdateRequest,
+    AdminReportReviewRequest,
+    AdminUserStatusUpdateRequest,
+)
+from app.schemas.report import ClipReportCreateRequest
+from app.schemas.user import UserAuthSummary, UserMeResponse, UserUpdateRequest
+from app.services.admin_service import AdminService, _build_admin_daily_series
+from app.services.report_service import ReportService
+from app.services.storage_service import StorageService
+
+
+def _make_user(
+    username: str = "fallen_br",
+    *,
+    is_admin: bool = False,
+    is_active: bool = True,
+    is_email_verified: bool = True,
+) -> User:
+    now = datetime.now(UTC)
+    return User(
+        id=uuid4(),
+        username=username,
+        email=f"{username}@clipai.com.br",
+        password_hash="hashed",
+        display_name=username,
+        is_email_verified=is_email_verified,
+        is_active=is_active,
+        is_admin=is_admin,
+        is_2fa_enabled=False,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _make_clip(
+    owner: User,
+    *,
+    status: str = "ready",
+    privacy: str = "public",
+    with_thumb: bool = True,
+) -> Clip:
+    now = datetime.now(UTC)
+    clip_id = uuid4()
+    return Clip(
+        id=clip_id,
+        slug=f"slug-{clip_id.hex[:8]}",
+        user_id=owner.id,
+        game_id=None,
+        title="Clutch 1v4 na Mirage",
+        description=None,
+        status=status,
+        privacy=privacy,
+        video_object_key=f"clips/{owner.id}/{clip_id}/video.mp4",
+        thumbnail_object_key=f"clips/{owner.id}/{clip_id}/thumb.webp" if with_thumb else None,
+        file_size_bytes=5_000_000,
+        duration_seconds=Decimal("30.00"),
+        mime_type="video/mp4",
+        technical_metadata={},
+        views_count=120,
+        likes_count=15,
+        favorites_count=4,
+        author=owner,
+        game=Game(id=uuid4(), name="CS2", slug="cs2"),
+        tags=[],
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _make_report(
+    clip: Clip | None,
+    reporter: User,
+    *,
+    status: str = "pending",
+    reviewed_by: User | None = None,
+) -> ClipReport:
+    now = datetime.now(UTC)
+    return ClipReport(
+        id=uuid4(),
+        clip_id=clip.id if clip is not None else None,
+        reporter_id=reporter.id,
+        reviewed_by_id=reviewed_by.id if reviewed_by is not None else None,
+        clip_title_snapshot=clip.title if clip is not None else "Clipe removido",
+        clip_slug_snapshot=clip.slug if clip is not None else "deleted-slug",
+        reason="inappropriate_content",
+        description="Conteúdo impróprio",
+        status=status,
+        resolution_note=None,
+        resolved_at=None,
+        clip=clip,
+        reporter=reporter,
+        reviewed_by=reviewed_by,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+async def test_get_admin_user_guard_and_user_schemas_expose_is_admin() -> None:
+    """Verify get_admin_user blocks non-admins with 403 and schemas expose is_admin safely."""
+    admin = _make_user("admin_user", is_admin=True)
+    regular = _make_user("regular_user", is_admin=False)
+
+    assert await get_admin_user(admin) is admin
+    with pytest.raises(AppError) as exc_info:
+        await get_admin_user(regular)
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.code == "FORBIDDEN"
+    assert exc_info.value.message == "Acesso restrito a administradores."
+
+    assert UserAuthSummary.model_validate(admin).is_admin is True
+    assert UserAuthSummary.model_validate(regular).is_admin is False
+    assert UserMeResponse.model_validate(admin).is_admin is True
+    assert UserMeResponse.model_validate(regular).is_admin is False
+
+    # UserUpdateRequest never exposes or stores is_admin
+    upd = UserUpdateRequest.model_validate({"display_name": "Test", "is_admin": True})
+    assert "is_admin" not in upd.model_fields_set
+    assert not hasattr(upd, "is_admin")
+
+
+def test_report_and_admin_review_schemas_validation() -> None:
+    """Validate report reason/action literals and whitespace normalization."""
+    req = ClipReportCreateRequest(reason="spam", description="   ")
+    assert req.description is None
+    req_full = ClipReportCreateRequest(reason="copyright", description="  Clipe copiado  ")
+    assert req_full.description == "Clipe copiado"
+
+    with pytest.raises(ValidationError):
+        ClipReportCreateRequest(reason="invalid_reason")  # type: ignore[arg-type]
+
+    review = AdminReportReviewRequest(action="dismiss", resolution_note="  ")
+    assert review.resolution_note is None
+    review_with_note = AdminReportReviewRequest(
+        action="resolve_hide_clip",
+        resolution_note="  Ocultado por violação  ",
+    )
+    assert review_with_note.resolution_note == "Ocultado por violação"
+
+    with pytest.raises(ValidationError):
+        AdminReportReviewRequest(action="unknown")  # type: ignore[arg-type]
+
+
+async def test_report_repository_queries() -> None:
+    """Verify ReportRepository query methods, batch counts, and zero-total short-circuit."""
+    session = AsyncMock(spec=AsyncSession)
+    session.add = MagicMock()
+    repo = ReportRepository(session)
+    owner = _make_user("owner")
+    reporter = _make_user("reporter")
+    admin = _make_user("admin", is_admin=True)
+    clip = _make_clip(owner)
+    report = _make_report(clip, reporter)
+
+    # has_pending_report True / False
+    found_res = MagicMock()
+    found_res.scalar_one_or_none.return_value = report.id
+    empty_res = MagicMock()
+    empty_res.scalar_one_or_none.return_value = None
+    session.execute.side_effect = [found_res, empty_res]
+    assert await repo.has_pending_report(reporter_id=reporter.id, clip_id=clip.id) is True
+    assert await repo.has_pending_report(reporter_id=reporter.id, clip_id=clip.id) is False
+
+    # create & get_by_id
+    created = await repo.create(
+        clip_id=clip.id,
+        reporter_id=reporter.id,
+        clip_title_snapshot=clip.title,
+        clip_slug_snapshot=clip.slug,
+        reason="spam",
+        description="Spam",
+    )
+    assert created.status == "pending"
+    session.add.assert_called_once_with(created)
+    session.flush.assert_awaited()
+
+    get_res = MagicMock()
+    get_res.scalar_one_or_none.return_value = report
+    session.execute.side_effect = [get_res]
+    assert await repo.get_by_id(report.id) is report
+
+    # list_reports: zero total short-circuits; non-zero with status='all' fetches items
+    zero_count = MagicMock()
+    zero_count.scalar_one.return_value = 0
+    one_count = MagicMock()
+    one_count.scalar_one.return_value = 1
+    items_res = MagicMock()
+    items_res.scalars.return_value.all.return_value = [report]
+    session.execute.side_effect = [zero_count, one_count, items_res]
+    assert await repo.list_reports(status_filter="pending") == ([], 0)
+    listed, total = await repo.list_reports(status_filter="all", page=1, page_size=10)
+    assert total == 1
+    assert listed == [report]
+
+    # resolve_pending_for_clip, count_pending_total, batch counts
+    resolved_res = MagicMock()
+    resolved_res.all.return_value = [(report.id,)]
+    pending_total_res = MagicMock()
+    pending_total_res.scalar_one.return_value = 3
+    by_clip_res = MagicMock()
+    by_clip_res.all.return_value = [(clip.id, 2), (None, 1)]
+    by_user_res = MagicMock()
+    by_user_res.all.return_value = [(owner.id, 4)]
+    session.execute.side_effect = [resolved_res, pending_total_res, by_clip_res, by_user_res]
+
+    updated_cnt = await repo.resolve_pending_for_clip(
+        clip.id,
+        reviewed_by_id=admin.id,
+        resolution_note="Resolvido",
+        resolved_at=datetime.now(UTC),
+    )
+    assert updated_cnt == 1
+    assert await repo.count_pending_total() == 3
+    assert await repo.count_pending_by_clip_ids([]) == {}
+    assert await repo.count_pending_by_clip_ids([clip.id]) == {clip.id: 2}
+    assert await repo.count_reports_against_user_ids([]) == {}
+    assert await repo.count_reports_against_user_ids([owner.id]) == {owner.id: 4}
+    session.commit.assert_not_awaited()
+
+
+async def test_admin_repository_overview_analytics_and_listings() -> None:
+    """Verify AdminRepository single-query aggregates, analytics, and pagination listings."""
+    session = AsyncMock(spec=AsyncSession)
+    repo = AdminRepository(session)
+    now = datetime(2026, 12, 3, 15, 0, tzinfo=UTC)
+    owner = _make_user("owner")
+    clip = _make_clip(owner)
+
+    # 1. Overview KPIs
+    users_row = MagicMock()
+    users_row.one.return_value = (10, 8, 2, 7, 3, 4, 1)
+    clips_row = MagicMock()
+    clips_row.one.return_value = (20, 18, 1, 1, 5, 100_000)
+    session.execute.side_effect = [users_row, clips_row]
+
+    u_stats = await repo.get_users_overview(since_24h=now)
+    c_stats = await repo.get_clips_overview(since_24h=now)
+    assert u_stats == UsersOverviewStats(10, 8, 2, 7, 3, 4, 1)
+    assert c_stats == ClipsOverviewStats(20, 18, 1, 1, 5, 100_000)
+
+    # 2. Platform summary (since=None -> all-time, 0 sessions; since!=None -> windowed + sessions)
+    scalar = lambda v: MagicMock(scalar_one=MagicMock(return_value=v))  # noqa: E731
+    eng_all_row = MagicMock(one=MagicMock(return_value=(500, 40, 10)))
+    ret_zero_row = MagicMock(one=MagicMock(return_value=(0, 0, 0)))
+    session.execute.side_effect = [scalar(5), scalar(12), eng_all_row, ret_zero_row]
+    all_summary = await repo.get_platform_summary(since=None)
+    assert all_summary == PlatformSummaryStats(5, 12, 500, 40, 10, 0.0, 0.0)
+
+    ret_active_row = MagicMock(one=MagicMock(return_value=(4, 300, 3)))
+    session.execute.side_effect = [
+        scalar(2),
+        scalar(3),
+        scalar(50),
+        scalar(10),
+        scalar(4),
+        ret_active_row,
+    ]
+    win_summary = await repo.get_platform_summary(since=now)
+    assert win_summary == PlatformSummaryStats(2, 3, 50, 10, 4, 75.0, 75.0)
+
+    # 3. Daily counts, game analytics, top creators
+    day_u = MagicMock(all=MagicMock(return_value=[(date(2026, 12, 2), 2)]))
+    day_c = MagicMock(all=MagicMock(return_value=[(datetime(2026, 12, 3, 0, 0, tzinfo=UTC), 3)]))
+    day_v = MagicMock(all=MagicMock(return_value=[(date(2026, 12, 3), 25)]))
+    game_rows = MagicMock(
+        all=MagicMock(
+            return_value=[
+                (uuid4(), "CS2", 5, 200, 4, 300),
+                (None, None, 2, 10, 0, 0),
+            ]
+        )
+    )
+    creator_rows = MagicMock(all=MagicMock(return_value=[(owner, 5, 200, 30)]))
+    session.execute.side_effect = [day_u, day_c, day_v, game_rows, creator_rows]
+
+    u_days, c_days, v_days = await repo.get_daily_platform_counts(since=now)
+    assert u_days == {date(2026, 12, 2): 2}
+    assert c_days == {date(2026, 12, 3): 3}
+    assert v_days == {date(2026, 12, 3): 25}
+
+    games = await repo.get_game_analytics(since=now)
+    assert [g.game_name for g in games] == ["CS2", "Sem jogo"]
+    assert games[0].avg_retention_pct == 75.0
+    assert games[1].avg_retention_pct == 0.0
+
+    creators = await repo.get_top_creators(since=now, limit=10)
+    assert len(creators) == 1
+    assert creators[0].user is owner
+    assert creators[0].total_views == 200
+
+    # 4. list_clips & list_users (empty short-circuit + filtered results + count_clips_by_user_ids)
+    clip_items_res = MagicMock()
+    clip_items_res.scalars.return_value.all.return_value = [clip]
+    user_items_res = MagicMock()
+    user_items_res.scalars.return_value.all.return_value = [owner]
+    counts_res = MagicMock(all=MagicMock(return_value=[(owner.id, 3)]))
+    session.execute.side_effect = [
+        scalar(0),
+        scalar(1),
+        clip_items_res,
+        scalar(0),
+        scalar(1),
+        user_items_res,
+        counts_res,
+    ]
+    assert await repo.list_clips() == ([], 0)
+    clips_page, clips_total = await repo.list_clips(
+        q="clutch", privacy="public", clip_status="ready"
+    )
+    assert clips_total == 1 and clips_page == [clip]
+    assert await repo.list_users() == ([], 0)
+    users_page, users_total = await repo.list_users(q="owner", is_active=True)
+    assert users_total == 1 and users_page == [owner]
+    assert await repo.count_clips_by_user_ids([]) == {}
+    assert await repo.count_clips_by_user_ids([owner.id]) == {owner.id: 3}
+    session.commit.assert_not_awaited()
+
+
+async def test_report_service_guards_and_creation() -> None:
+    """Enforce ready status, self-report guard, duplicate 409, IntegrityError, and happy path."""
+    session = AsyncMock(spec=AsyncSession)
+    service = ReportService(session)
+    service._clip_repo = AsyncMock()
+    service._report_repo = AsyncMock()
+
+    owner = _make_user("owner")
+    reporter = _make_user("reporter")
+    clip = _make_clip(owner)
+    payload = ClipReportCreateRequest(reason="harassment", description="Ofensa no chat")
+
+    # Missing or non-ready clip -> 404
+    service._clip_repo.get_by_id.return_value = None
+    with pytest.raises(AppError) as missing:
+        await service.create_clip_report(clip.id, payload, reporter)
+    assert missing.value.status_code == 404
+
+    service._clip_repo.get_by_id.return_value = _make_clip(owner, status="pending_upload")
+    with pytest.raises(AppError) as pending:
+        await service.create_clip_report(clip.id, payload, reporter)
+    assert pending.value.status_code == 404
+
+    # Self-report -> 400
+    service._clip_repo.get_by_id.return_value = clip
+    with pytest.raises(AppError) as self_rep:
+        await service.create_clip_report(clip.id, payload, owner)
+    assert self_rep.value.status_code == 400
+
+    # Duplicate pending -> 409
+    service._report_repo.has_pending_report.return_value = True
+    with pytest.raises(AppError) as dup:
+        await service.create_clip_report(clip.id, payload, reporter)
+    assert dup.value.status_code == 409
+
+    # Race condition IntegrityError -> rollback + 409
+    service._report_repo.has_pending_report.return_value = False
+    service._report_repo.create.side_effect = IntegrityError("stmt", {}, Exception("dup"))
+    with pytest.raises(AppError) as race:
+        await service.create_clip_report(clip.id, payload, reporter)
+    assert race.value.status_code == 409
+    session.rollback.assert_awaited_once()
+
+    # Happy path -> 201 payload with snapshots
+    created = _make_report(clip, reporter)
+    service._report_repo.create.side_effect = None
+    service._report_repo.create.return_value = created
+    resp = await service.create_clip_report(clip.id, payload, reporter)
+    assert resp.id == created.id
+    assert resp.clip_title_snapshot == clip.title
+    assert resp.clip_slug_snapshot == clip.slug
+    assert resp.status == "pending"
+    session.commit.assert_awaited_once()
+
+
+async def test_admin_service_overview_analytics_reports_clips_and_users(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify AdminService business logic, R2 cleanup, cache invalidation, and user guards."""
+    session = AsyncMock(spec=AsyncSession)
+    storage = MagicMock(spec=StorageService)
+    storage.build_public_url.side_effect = lambda key: f"https://cdn.clipai.test/{key}"
+    storage.delete_objects = AsyncMock()
+    cache = UserScopedTTLCache(default_ttl_seconds=30.0)
+
+    service = AdminService(
+        session=session,
+        storage_service=storage,
+        public_base_url="https://cdn.clipai.test",
+        cache=cache,
+    )
+    service._admin_repo = AsyncMock()
+    service._report_repo = AsyncMock()
+    service._clip_repo = AsyncMock()
+    service._user_repo = AsyncMock()
+    service._refresh_token_repo = AsyncMock()
+
+    admin = _make_user("admin", is_admin=True)
+    other_admin = _make_user("admin2", is_admin=True)
+    creator = _make_user("creator")
+    reporter = _make_user("reporter")
+    clip = _make_clip(creator)
+
+    # 1. Daily series edge cases
+    assert _build_admin_daily_series({}, {}, {}, start_date=None, end_date=date(2026, 12, 3)) == []
+    assert (
+        _build_admin_daily_series(
+            {},
+            {},
+            {},
+            start_date=date(2026, 12, 5),
+            end_date=date(2026, 12, 3),
+        )
+        == []
+    )
+
+    # 2. Overview (degraded DB branch)
+    monkeypatch.setattr(
+        "app.services.admin_service.check_database_connection",
+        AsyncMock(return_value=False),
+    )
+    service._admin_repo.get_users_overview.return_value = UsersOverviewStats(5, 4, 1, 3, 1, 2, 1)
+    service._admin_repo.get_clips_overview.return_value = ClipsOverviewStats(10, 8, 1, 1, 2, 40_000)
+    service._report_repo.count_pending_total.return_value = 3
+    overview = await service.get_overview(now=datetime(2026, 12, 3, 12, 0, tzinfo=UTC))
+    assert overview.system.api_status == "degraded"
+    assert overview.system.database == "disconnected"
+    assert overview.moderation.pending_reports_count == 3
+
+    # 3. Analytics
+    service._admin_repo.get_platform_summary.return_value = PlatformSummaryStats(
+        2, 4, 100, 20, 5, 72.5, 50.0
+    )
+    service._admin_repo.get_daily_platform_counts.return_value = (
+        {date(2026, 12, 2): 1},
+        {date(2026, 12, 3): 2},
+        {date(2026, 12, 3): 40},
+    )
+    service._admin_repo.get_game_analytics.return_value = [
+        PlatformGameStat(None, "Sem jogo", 4, 100, 72.5)
+    ]
+    service._admin_repo.get_top_creators.return_value = [TopCreatorStat(creator, 4, 100, 20)]
+    analytics = await service.get_analytics(
+        period="all",
+        now=datetime(2026, 12, 3, 12, 0, tzinfo=UTC),
+    )
+    assert len(analytics.daily_series) == 2
+    assert analytics.daily_series[0].date == "2026-12-02"
+    assert analytics.top_creators[0].username == "creator"
+
+    # 4. Review report: missing -> 404, already reviewed -> 400, dismiss, hide, delete
+    service._report_repo.get_by_id.return_value = None
+    with pytest.raises(AppError) as missing_rep:
+        await service.review_report(uuid4(), AdminReportReviewRequest(action="dismiss"), admin)
+    assert missing_rep.value.status_code == 404
+
+    already_done = _make_report(clip, reporter, status="resolved", reviewed_by=admin)
+    service._report_repo.get_by_id.return_value = already_done
+    with pytest.raises(AppError) as done_rep:
+        await service.review_report(
+            already_done.id,
+            AdminReportReviewRequest(action="dismiss"),
+            admin,
+        )
+    assert done_rep.value.status_code == 400
+
+    # Dismiss
+    pending_rep = _make_report(clip, reporter, status="pending")
+    service._report_repo.get_by_id.return_value = pending_rep
+    dismissed = await service.review_report(
+        pending_rep.id,
+        AdminReportReviewRequest(action="dismiss", resolution_note="Falso positivo"),
+        admin,
+    )
+    assert dismissed.status == "dismissed"
+    assert dismissed.reviewed_by is not None and dismissed.reviewed_by.id == admin.id
+
+    # Resolve hide clip + cache invalidation
+    cache.set(creator.id, "analytics:overview", {"cached": True})
+    hide_rep = _make_report(clip, reporter, status="pending")
+    service._report_repo.get_by_id.return_value = hide_rep
+    hidden = await service.review_report(
+        hide_rep.id,
+        AdminReportReviewRequest(action="resolve_hide_clip", resolution_note="Ocultado"),
+        admin,
+    )
+    assert hidden.status == "resolved"
+    assert clip.privacy == "unlisted"
+    assert cache.get(creator.id, "analytics:overview") is None
+
+    # Resolve delete clip -> deletes from DB + R2 + invalidates cache
+    cache.set(creator.id, "analytics:overview", {"cached": True})
+    del_rep = _make_report(clip, reporter, status="pending")
+    service._report_repo.get_by_id.return_value = del_rep
+    deleted_resp = await service.review_report(
+        del_rep.id,
+        AdminReportReviewRequest(action="resolve_delete_clip", resolution_note="Removido"),
+        admin,
+    )
+    assert deleted_resp.status == "resolved"
+    assert deleted_resp.clip is None
+    assert deleted_resp.clip_title_snapshot == clip.title
+    service._clip_repo.delete.assert_awaited_once_with(clip)
+    storage.delete_objects.assert_awaited_once_with(
+        [clip.video_object_key, clip.thumbnail_object_key]
+    )
+    assert cache.get(creator.id, "analytics:overview") is None
+
+    # 5. Clip privacy & delete 404 guards
+    service._clip_repo.get_by_id.return_value = None
+    with pytest.raises(AppError) as missing_clip_priv:
+        await service.update_clip_privacy(
+            uuid4(),
+            AdminClipPrivacyUpdateRequest(privacy="unlisted"),
+        )
+    assert missing_clip_priv.value.status_code == 404
+
+    with pytest.raises(AppError) as missing_clip_del:
+        await service.delete_clip(uuid4(), admin)
+    assert missing_clip_del.value.status_code == 404
+
+    # 6. User status guards: 404, self-suspend 400, other-admin 403, suspend revokes tokens
+    service._user_repo.get_by_id.return_value = None
+    with pytest.raises(AppError) as missing_user:
+        await service.update_user_status(
+            uuid4(),
+            AdminUserStatusUpdateRequest(is_active=False),
+            admin,
+        )
+    assert missing_user.value.status_code == 404
+
+    service._user_repo.get_by_id.return_value = admin
+    with pytest.raises(AppError) as self_susp:
+        await service.update_user_status(
+            admin.id,
+            AdminUserStatusUpdateRequest(is_active=False),
+            admin,
+        )
+    assert self_susp.value.status_code == 400
+
+    service._user_repo.get_by_id.return_value = other_admin
+    with pytest.raises(AppError) as admin_susp:
+        await service.update_user_status(
+            other_admin.id,
+            AdminUserStatusUpdateRequest(is_active=False),
+            admin,
+        )
+    assert admin_susp.value.status_code == 403
+
+    service._user_repo.get_by_id.return_value = creator
+    service._admin_repo.count_clips_by_user_ids.return_value = {creator.id: 1}
+    service._report_repo.count_reports_against_user_ids.return_value = {creator.id: 2}
+    suspended = await service.update_user_status(
+        creator.id,
+        AdminUserStatusUpdateRequest(is_active=False),
+        admin,
+    )
+    assert suspended.is_active is False
+    assert suspended.clips_count == 1
+    assert suspended.reports_count == 2
+    service._refresh_token_repo.revoke_all_for_user.assert_awaited_once()

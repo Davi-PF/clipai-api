@@ -41,6 +41,9 @@ erDiagram
     users ||--o{ friendships : "recebe_pedido"
     users ||--o{ notifications : "recebe"
     users ||--o{ notifications : "dispara"
+    clips ||--o{ clip_reports : "denunciado_em"
+    users ||--o{ clip_reports : "denuncia"
+    users ||--o{ clip_reports : "revisa"
 
     users {
         uuid id PK
@@ -60,6 +63,7 @@ erDiagram
         timestamptz discord_linked_at
         boolean is_email_verified
         boolean is_active
+        boolean is_admin
         boolean is_2fa_enabled
         varchar totp_secret_encrypted
         jsonb totp_backup_codes
@@ -202,6 +206,22 @@ erDiagram
         boolean is_read
         timestamptz created_at
     }
+
+    clip_reports {
+        uuid id PK
+        uuid clip_id FK
+        uuid reporter_id FK
+        uuid reviewed_by_id FK
+        varchar clip_title_snapshot
+        varchar clip_slug_snapshot
+        varchar reason
+        varchar description
+        varchar status
+        varchar resolution_note
+        timestamptz resolved_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
 ```
 
 ---
@@ -230,6 +250,7 @@ Armazena as contas de usuários, perfil customizado (avatar no R2), vínculo com
 | `discord_linked_at` | `TIMESTAMPTZ` | Sim | `NULL` | Timestamp em que o Discord foi vinculado |
 | `is_email_verified` | `BOOLEAN` | Não | `false` | Atualizado após confirmação via Resend ou login Discord com `verified: true` |
 | `is_active` | `BOOLEAN` | Não | `true` | `false` bloqueia login e revoga acesso |
+| `is_admin` | `BOOLEAN` | Não | `false` | Concede acesso administrativo às rotas `/api/v1/admin/*`; nunca alterável via `PATCH /api/v1/users/me` |
 | `is_2fa_enabled` | `BOOLEAN` | Não | `false` | Indica se o 2FA TOTP está ativo na conta |
 | `totp_secret_encrypted` | `VARCHAR(512)` | Sim | `NULL` | Segredo Base32 TOTP criptografado em repouso com Fernet (`TOTP_ENCRYPTION_KEY`) |
 | `totp_backup_codes` | `JSONB` | Sim | `NULL` | Lista JSON (`list[str]`) de hashes `SHA-256` dos 8 códigos de backup de uso único |
@@ -435,12 +456,26 @@ Caixa de notificações genérica voltada ao usuário destinatário (`user_id`),
 
 ---
 
+### 3.15. `clip_reports`
+Armazena denúncias feitas por usuários verificados contra clipes públicos ou compartilhados, preservando snapshots de título e slug mesmo após a eventual exclusão do clipe pela moderação.
 ### 3.15. `desktop_auth_codes`
 Armazena códigos temporários de uso único (TTL de **60 segundos**) emitidos para autenticação do aplicativo nativo `clipai-desktop` (Tauri v2) via Deep Link (`clipai://`). Nunca armazena o código em texto puro.
 
 | Coluna | Tipo PostgreSQL | Nulo? | Default | Constraints / Observações |
 | :--- | :--- | :---: | :--- | :--- |
 | `id` | `UUID` | Não | `gen_random_uuid()` | `PRIMARY KEY` |
+| `clip_id` | `UUID` | Sim | `NULL` | `FOREIGN KEY REFERENCES clips(id) ON DELETE SET NULL` (preserva histórico após exclusão do clipe) |
+| `reporter_id` | `UUID` | Não | — | Usuário denunciante — `FOREIGN KEY REFERENCES users(id) ON DELETE CASCADE` |
+| `reviewed_by_id` | `UUID` | Sim | `NULL` | Administrador que analisou — `FOREIGN KEY REFERENCES users(id) ON DELETE SET NULL` |
+| `clip_title_snapshot` | `VARCHAR(120)` | Não | — | Cópia do título do clipe no momento da denúncia |
+| `clip_slug_snapshot` | `VARCHAR(32)` | Não | — | Cópia do slug do clipe no momento da denúncia |
+| `reason` | `VARCHAR(40)` | Não | — | `CHECK (reason IN ('spam', 'inappropriate_content', 'harassment', 'copyright', 'other'))` |
+| `description` | `VARCHAR(500)` | Sim | `NULL` | Detalhes opcionais informados pelo denunciante |
+| `status` | `VARCHAR(20)` | Não | `'pending'` | `CHECK (status IN ('pending', 'resolved', 'dismissed'))` |
+| `resolution_note` | `VARCHAR(500)` | Sim | `NULL` | Nota opcional registrada pelo administrador na revisão |
+| `resolved_at` | `TIMESTAMPTZ` | Sim | `NULL` | Timestamp em que a denúncia foi resolvida ou descartada |
+| `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp de criação da denúncia |
+| `updated_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp da última atualização |
 | `user_id` | `UUID` | Não | — | `FOREIGN KEY REFERENCES users(id) ON DELETE CASCADE` |
 | `code_hash` | `VARCHAR(64)` | Não | — | `UNIQUE` (`ix_desktop_auth_codes_code_hash`) — Hash SHA-256 hex do código gerado via CSPRNG |
 | `expires_at` | `TIMESTAMPTZ` | Não | — | Data/hora limite de validade (`created_at + 60 segundos`) |
@@ -555,6 +590,12 @@ CREATE INDEX ix_notifications_user_read_created
 CREATE INDEX ix_notifications_user_created ON notifications (user_id, created_at DESC);
 CREATE INDEX ix_notifications_entity_id ON notifications (entity_id);
 
+-- 9. Fila de Denúncias e Moderação (clip_reports)
+CREATE UNIQUE INDEX uq_clip_reports_pending_user_clip
+    ON clip_reports (reporter_id, clip_id)
+    WHERE status = 'pending' AND clip_id IS NOT NULL;
+CREATE INDEX ix_clip_reports_status_created ON clip_reports (status, created_at DESC);
+CREATE INDEX ix_clip_reports_clip_id ON clip_reports (clip_id);
 -- 9. Ponte de Autenticação Desktop: lookup rápido por hash SHA-256 e por usuário
 CREATE UNIQUE INDEX ix_desktop_auth_codes_code_hash ON desktop_auth_codes (code_hash);
 CREATE INDEX ix_desktop_auth_codes_user_id ON desktop_auth_codes (user_id);

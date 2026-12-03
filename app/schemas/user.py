@@ -89,6 +89,7 @@ def enrich_user_payload(data: Any) -> dict[str, Any]:
             "discord_linked_at": getattr(data, "discord_linked_at", None),
             "is_email_verified": getattr(data, "is_email_verified", False),
             "is_2fa_enabled": getattr(data, "is_2fa_enabled", False),
+            "is_admin": getattr(data, "is_admin", False),
             "password_hash": getattr(data, "password_hash", None),
             "created_at": getattr(data, "created_at", None),
         }
@@ -121,6 +122,7 @@ def enrich_user_payload(data: Any) -> dict[str, Any]:
     base["discord_linked"] = discord_linked
     base["discord_username"] = base.get("discord_username") if discord_linked else None
     base["is_2fa_enabled"] = bool(base.get("is_2fa_enabled", False))
+    base["is_admin"] = bool(base.get("is_admin", False))
     base["has_password"] = has_password
     return base
 
@@ -140,6 +142,7 @@ class UserAuthSummary(BaseModel):
     discord_username: str | None = None
     is_email_verified: bool
     is_2fa_enabled: bool = False
+    is_admin: bool = False
     has_password: bool = True
     collections_visibility: CollectionsVisibility = "public"
 
@@ -163,6 +166,7 @@ class UserRegisteredResponse(BaseModel):
     discord_username: str | None = None
     is_email_verified: bool
     is_2fa_enabled: bool = False
+    is_admin: bool = False
     has_password: bool = True
     created_at: datetime
 
@@ -192,6 +196,7 @@ class UserMeResponse(BaseModel):
     discord_linked_at: datetime | None = None
     is_email_verified: bool
     is_2fa_enabled: bool = False
+    is_admin: bool = False
     has_password: bool = True
     created_at: datetime
 

@@ -7,6 +7,7 @@ from app.models.desktop_auth_code import DesktopAuthCode
 from app.models.friendship import Friendship
 from app.models.game import Game
 from app.models.notification import Notification
+from app.models.report import ClipReport
 from app.models.telemetry import ClipWatchSession
 from app.models.user import RefreshToken, User
 
@@ -15,6 +16,7 @@ __all__ = [
     "Clip",
     "ClipFavorite",
     "ClipLike",
+    "ClipReport",
     "ClipTag",
     "ClipWatchSession",
     "Collection",

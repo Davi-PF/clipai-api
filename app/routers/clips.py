@@ -27,8 +27,10 @@ from app.schemas.clip import (
     UploadUrlResponse,
 )
 from app.schemas.common import PaginatedResponse
+from app.schemas.report import ClipReportCreateRequest, ClipReportCreateResponse
 from app.schemas.telemetry import ClipTelemetryRequest, ClipTelemetryResponse
 from app.services.clip_service import ClipService
+from app.services.report_service import ReportService
 from app.services.storage_service import StorageService
 from app.services.telemetry_service import TelemetryService
 
@@ -54,6 +56,13 @@ def get_telemetry_service(
 ) -> TelemetryService:
     """Provide TelemetryService dependency."""
     return TelemetryService(session=session)
+
+
+def get_report_service(
+    session: AsyncSession = Depends(get_db),
+) -> ReportService:
+    """Provide ReportService dependency."""
+    return ReportService(session=session)
 
 
 @router.post(
@@ -322,3 +331,25 @@ async def record_clip_telemetry(
         payload,
         current_user=current_user,
     )
+
+
+@router.post(
+    "/{clip_id}/report",
+    response_model=ClipReportCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Envia uma denúncia contra um clipe pronto para análise da moderação",
+)
+async def report_clip(
+    clip_id: UUID,
+    payload: ClipReportCreateRequest,
+    current_user: User = Depends(get_verified_user),
+    report_service: ReportService = Depends(get_report_service),
+) -> ClipReportCreateResponse:
+    """Create a pending moderation report for a ready clip (rate-limited per user)."""
+    await check_user_rate_limit(
+        scope="clips_report",
+        user_id=current_user.id,
+        max_requests=5,
+        window_seconds=900,
+    )
+    return await report_service.create_clip_report(clip_id, payload, current_user)
