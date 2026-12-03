@@ -3,6 +3,7 @@
 from app.models.base import Base, TimestampMixin
 from app.models.clip import Clip, ClipFavorite, ClipLike, ClipTag, Tag
 from app.models.collection import Collection, CollectionClip
+from app.models.desktop_auth_code import DesktopAuthCode
 from app.models.friendship import Friendship
 from app.models.game import Game
 from app.models.notification import Notification
@@ -20,6 +21,7 @@ __all__ = [
     "ClipWatchSession",
     "Collection",
     "CollectionClip",
+    "DesktopAuthCode",
     "Friendship",
     "Game",
     "Notification",

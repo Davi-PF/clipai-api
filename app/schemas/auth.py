@@ -5,10 +5,18 @@ from typing import Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from app.schemas.user import UserAuthSummary, UserRegisteredResponse
+from app.schemas.user import UserAuthSummary, UserMeResponse, UserRegisteredResponse
 
 _USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]{3,30}$")
 _SPECIAL_CHAR_PATTERN = re.compile(r"[^a-zA-Z0-9\s]")
+
+
+def _strip_non_empty(value: str, empty_message: str) -> str:
+    """Trim whitespace and reject blank strings with a localized PT-BR message."""
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(empty_message)
+    return cleaned
 
 
 def _validate_password_strength(password: str) -> str:
@@ -264,3 +272,71 @@ class MessageResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     message: str
+
+
+class DesktopAuthCodeResponse(BaseModel):
+    """Response for POST /api/v1/auth/desktop/code."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    code: str
+    expires_in: int = 60
+
+
+class DesktopAuthExchangeRequest(BaseModel):
+    """Payload for POST /api/v1/auth/desktop/exchange."""
+
+    code: str = Field(min_length=1, max_length=256)
+
+    @field_validator("code")
+    @classmethod
+    def validate_code(cls, value: str) -> str:
+        """Trim whitespace and reject blank authorization codes."""
+        return _strip_non_empty(value, "Informe o código de autorização desktop.")
+
+
+class DesktopAuthExchangeResponse(BaseModel):
+    """Response for POST /api/v1/auth/desktop/exchange."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    access_token: str
+    refresh_token: str
+    token_type: Literal["bearer"] = Field(default="bearer")
+    expires_in: int
+    user: UserMeResponse
+
+
+class DesktopRefreshRequest(BaseModel):
+    """Payload for POST /api/v1/auth/desktop/refresh."""
+
+    refresh_token: str = Field(min_length=1, max_length=512)
+
+    @field_validator("refresh_token")
+    @classmethod
+    def validate_refresh_token(cls, value: str) -> str:
+        """Trim whitespace and reject blank refresh tokens."""
+        return _strip_non_empty(value, "Informe o token de atualização.")
+
+
+class DesktopRefreshResponse(BaseModel):
+    """Response for POST /api/v1/auth/desktop/refresh."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    access_token: str
+    refresh_token: str
+    token_type: Literal["bearer"] = Field(default="bearer")
+    expires_in: int
+
+
+class DesktopLogoutRequest(BaseModel):
+    """Payload for POST /api/v1/auth/desktop/logout."""
+
+    refresh_token: str = Field(min_length=1, max_length=512)
+
+    @field_validator("refresh_token")
+    @classmethod
+    def validate_refresh_token(cls, value: str) -> str:
+        """Trim whitespace and reject blank refresh tokens."""
+        return _strip_non_empty(value, "Informe o token de atualização.")

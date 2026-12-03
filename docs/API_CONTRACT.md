@@ -53,6 +53,7 @@ Qualquer resposta com status `4xx` ou `5xx` segue estritamente este contrato:
 | `400` | `BAD_REQUEST` | `"Não foi possível processar a requisição."` |
 | `400` | `UPLOAD_VERIFICATION_FAILED` | `"Não foi possível confirmar o envio do arquivo no servidor de mídia."` |
 | `400` | `INVALID_2FA_CODE` | `"Código de verificação 2FA ou código de backup inválido."` |
+| `400` | `INVALID_DESKTOP_CODE` | `"Código de autorização desktop inválido, expirado ou já utilizado."` |
 | `400` | `DISCORD_OAUTH_FAILED` | `"Código de autorização do Discord inválido ou expirado."` |
 | `400` | `PASSWORD_REQUIRED_BEFORE_UNLINK` | `"Você não possui uma senha cadastrada. Defina uma senha antes de desvincular o Discord para não perder o acesso à sua conta."` |
 | `401` | `INVALID_CREDENTIALS` | `"E-mail ou senha incorretos."` |
@@ -446,6 +447,99 @@ Conclui o login em duas etapas validando o `challenge_token` (TTL: 5 minutos, `s
 }
 ```
 - **Response `200 OK`:** Objeto `LoginResponse` completo + cookie `clipai_refresh_token`.
+
+---
+
+### 4.16. `POST /api/v1/auth/desktop/code`
+Gera um código criptograficamente seguro (`secrets.token_urlsafe(32)`) de uso único com TTL de **60 segundos** para concluir o login fora do navegador no aplicativo nativo `clipai-desktop` (Tauri v2) via Deep Link (`clipai://auth/callback?code=<plain_code>`). O backend armazena apenas o hash SHA-256 na tabela `desktop_auth_codes`.
+- **Auth:** Bearer JWT obrigatório (`get_current_user`)
+- **Rate Limit:** `10 req / minuto` por `user_id`
+- **Request Body:** Nenhum
+- **Response `200 OK`:**
+```json
+{
+  "code": "k9pL2mX7vQ4rT8wZ1nB6yC3fH5jK0sP8uE2aD4gN7qM",
+  "expires_in": 60
+}
+```
+- **Erros:** `401 INVALID_TOKEN`, `429 RATE_LIMIT_EXCEEDED`.
+
+---
+
+### 4.17. `POST /api/v1/auth/desktop/exchange`
+Troca atomicamente o código temporário recebido via Deep Link (`clipai://`) por um par `access_token` + `refresh_token` no corpo JSON (sem definir cookies `HttpOnly`, mantendo os endpoints web `/auth/refresh` e `/auth/logout` estritamente baseados em cookie). O `refresh_token` emitido é persistente (`remember_me = true`, validade de 30 dias) e participa da rotação com detecção de reuso por `family_id` na tabela `refresh_tokens`.
+- **Auth:** Público (Rate limit rigoroso: `5 req / minuto` por IP)
+- **Request Body:**
+```json
+{
+  "code": "k9pL2mX7vQ4rT8wZ1nB6yC3fH5jK0sP8uE2aD4gN7qM"
+}
+```
+- **Response `200 OK`:**
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refresh_token": "rF8mK2pQ9xL4vZ7wN1bC6yH3jT5sP0uE2aD4gM7qR9nV3wX6z",
+  "token_type": "bearer",
+  "expires_in": 900,
+  "user": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "username": "fallen_br",
+    "email": "gabriel@exemplo.com.br",
+    "display_name": "Gabriel Toledo",
+    "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400-e29b-41d4-a716-446655440000/avatar-a1b2c3d4.webp",
+    "avatar_source": "custom",
+    "has_custom_avatar": true,
+    "bio": "AWPer e criador de conteúdo.",
+    "collections_visibility": "public",
+    "discord_linked": true,
+    "discord_username": "fallen_disc",
+    "discord_avatar_url": "https://cdn.discordapp.com/avatars/123456789/abcdef.png?size=256",
+    "discord_linked_at": "2026-11-22T12:00:00Z",
+    "is_email_verified": true,
+    "is_2fa_enabled": true,
+    "has_password": true,
+    "created_at": "2026-11-21T22:00:00Z"
+  }
+}
+```
+- **Erros:** `400 INVALID_DESKTOP_CODE` (código inválido, expirado ou já utilizado — mensagem em PT-BR), `422 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`.
+
+---
+
+### 4.18. `POST /api/v1/auth/desktop/refresh`
+Rotaciona o Refresh Token enviado no corpo JSON pelo aplicativo `clipai-desktop`, aplicando exatamente a mesma validação, rotação e detecção de reuso por `family_id` da tabela `refresh_tokens`. Não lê nem grava cookies `HttpOnly`.
+- **Auth:** Público via `refresh_token` no corpo JSON (Rate limit: `20 req / minuto` por IP)
+- **Request Body:**
+```json
+{
+  "refresh_token": "rF8mK2pQ9xL4vZ7wN1bC6yH3jT5sP0uE2aD4gM7qR9nV3wX6z"
+}
+```
+- **Response `200 OK`:**
+```json
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "refresh_token": "nW4pT9mQ2xK7vR1zB6cL8yH3jF5sD0uE4aG7qN2mV5wP8xZ1c",
+  "token_type": "bearer",
+  "expires_in": 900
+}
+```
+- **Erros:** `401 TOKEN_EXPIRED`, `401 INVALID_TOKEN` (inclusive ao detectar reuso de token já rotacionado, revogando toda a `family_id`), `422 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`.
+
+---
+
+### 4.19. `POST /api/v1/auth/desktop/logout`
+Revoga o Refresh Token do aplicativo `clipai-desktop` no banco de dados de forma idempotente, sem manipular cookies `HttpOnly`.
+- **Auth:** Público via `refresh_token` no corpo JSON (Rate limit: `20 req / minuto` por IP)
+- **Request Body:**
+```json
+{
+  "refresh_token": "nW4pT9mQ2xK7vR1zB6cL8yH3jF5sD0uE4aG7qN2mV5wP8xZ1c"
+}
+```
+- **Response `204 No Content`**
+- **Erros:** `422 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`.
 
 ---
 

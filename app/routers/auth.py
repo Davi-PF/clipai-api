@@ -9,9 +9,15 @@ from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, get_optional_user
 from app.core.exceptions import AppError
-from app.core.rate_limit import rate_limit
+from app.core.rate_limit import check_user_rate_limit, rate_limit
 from app.models.user import User
 from app.schemas.auth import (
+    DesktopAuthCodeResponse,
+    DesktopAuthExchangeRequest,
+    DesktopAuthExchangeResponse,
+    DesktopLogoutRequest,
+    DesktopRefreshRequest,
+    DesktopRefreshResponse,
     DiscordAuthMode,
     DiscordAuthUrlResponse,
     DiscordCallbackRequest,
@@ -332,6 +338,103 @@ async def logout(
     raw_token = request.cookies.get(settings.refresh_cookie_name)
     await auth_service.logout(raw_token)
     _clear_refresh_cookie(response, settings)
+
+
+@router.post(
+    "/desktop/code",
+    response_model=DesktopAuthCodeResponse,
+    summary="Gera código temporário de uso único para autenticação no app desktop",
+)
+async def create_desktop_auth_code(
+    current_user: User = Depends(get_current_user),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> DesktopAuthCodeResponse:
+    """Issue a 60-second single-use authorization code for clipai-desktop deep link."""
+    await check_user_rate_limit(
+        scope="auth_desktop_code",
+        user_id=current_user.id,
+        max_requests=10,
+        window_seconds=60,
+    )
+    return await auth_service.create_desktop_code(current_user)
+
+
+@router.post(
+    "/desktop/exchange",
+    response_model=DesktopAuthExchangeResponse,
+    dependencies=[
+        Depends(
+            rate_limit(
+                scope="auth_desktop_exchange",
+                max_requests=5,
+                window_seconds=60,
+            )
+        )
+    ],
+    summary="Troca código temporário desktop por tokens de acesso e atualização",
+)
+async def exchange_desktop_auth_code(
+    payload: DesktopAuthExchangeRequest,
+    request: Request,
+    auth_service: AuthService = Depends(get_auth_service),
+) -> DesktopAuthExchangeResponse:
+    """Atomically exchange a single-use desktop code for access + refresh tokens."""
+    user_agent, ip_address = _extract_request_metadata(request)
+    return await auth_service.exchange_desktop_code(
+        payload,
+        user_agent=user_agent,
+        ip_address=ip_address,
+    )
+
+
+@router.post(
+    "/desktop/refresh",
+    response_model=DesktopRefreshResponse,
+    dependencies=[
+        Depends(
+            rate_limit(
+                scope="auth_desktop_refresh",
+                max_requests=20,
+                window_seconds=60,
+            )
+        )
+    ],
+    summary="Rotaciona o refresh token do aplicativo desktop via corpo JSON",
+)
+async def refresh_desktop_session(
+    payload: DesktopRefreshRequest,
+    request: Request,
+    auth_service: AuthService = Depends(get_auth_service),
+) -> DesktopRefreshResponse:
+    """Rotate a native desktop refresh token and return a new token pair."""
+    user_agent, ip_address = _extract_request_metadata(request)
+    return await auth_service.desktop_refresh(
+        payload,
+        user_agent=user_agent,
+        ip_address=ip_address,
+    )
+
+
+@router.post(
+    "/desktop/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[
+        Depends(
+            rate_limit(
+                scope="auth_desktop_logout",
+                max_requests=20,
+                window_seconds=60,
+            )
+        )
+    ],
+    summary="Revoga o refresh token da sessão desktop no banco de dados",
+)
+async def logout_desktop_session(
+    payload: DesktopLogoutRequest,
+    auth_service: AuthService = Depends(get_auth_service),
+) -> None:
+    """Idempotently revoke a native desktop refresh token."""
+    await auth_service.desktop_logout(payload)
 
 
 @router.post(

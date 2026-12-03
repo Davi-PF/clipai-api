@@ -17,6 +17,7 @@ O banco de dados do **CLIPAÍ** utiliza **PostgreSQL 16+** (hospedado em Neon ou
 ```mermaid
 erDiagram
     users ||--o{ refresh_tokens : "possui"
+    users ||--o{ desktop_auth_codes : "autoriza_desktop"
     users ||--o{ clips : "publica"
     users ||--o{ collections : "cria"
     users ||--o{ clip_likes : "curte"
@@ -81,6 +82,15 @@ erDiagram
         boolean remember_me
         timestamptz expires_at
         timestamptz revoked_at
+        timestamptz created_at
+    }
+
+    desktop_auth_codes {
+        uuid id PK
+        uuid user_id FK
+        varchar code_hash UK
+        timestamptz expires_at
+        timestamptz used_at
         timestamptz created_at
     }
 
@@ -448,6 +458,8 @@ Caixa de notificações genérica voltada ao usuário destinatário (`user_id`),
 
 ### 3.15. `clip_reports`
 Armazena denúncias feitas por usuários verificados contra clipes públicos ou compartilhados, preservando snapshots de título e slug mesmo após a eventual exclusão do clipe pela moderação.
+### 3.15. `desktop_auth_codes`
+Armazena códigos temporários de uso único (TTL de **60 segundos**) emitidos para autenticação do aplicativo nativo `clipai-desktop` (Tauri v2) via Deep Link (`clipai://`). Nunca armazena o código em texto puro.
 
 | Coluna | Tipo PostgreSQL | Nulo? | Default | Constraints / Observações |
 | :--- | :--- | :---: | :--- | :--- |
@@ -464,6 +476,11 @@ Armazena denúncias feitas por usuários verificados contra clipes públicos ou 
 | `resolved_at` | `TIMESTAMPTZ` | Sim | `NULL` | Timestamp em que a denúncia foi resolvida ou descartada |
 | `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp de criação da denúncia |
 | `updated_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp da última atualização |
+| `user_id` | `UUID` | Não | — | `FOREIGN KEY REFERENCES users(id) ON DELETE CASCADE` |
+| `code_hash` | `VARCHAR(64)` | Não | — | `UNIQUE` (`ix_desktop_auth_codes_code_hash`) — Hash SHA-256 hex do código gerado via CSPRNG |
+| `expires_at` | `TIMESTAMPTZ` | Não | — | Data/hora limite de validade (`created_at + 60 segundos`) |
+| `used_at` | `TIMESTAMPTZ` | Sim | `NULL` | Preenchido atomicamente no consumo (`UPDATE ... WHERE used_at IS NULL AND expires_at > now() RETURNING ...`) |
+| `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp de emissão do código |
 
 ---
 
@@ -579,4 +596,7 @@ CREATE UNIQUE INDEX uq_clip_reports_pending_user_clip
     WHERE status = 'pending' AND clip_id IS NOT NULL;
 CREATE INDEX ix_clip_reports_status_created ON clip_reports (status, created_at DESC);
 CREATE INDEX ix_clip_reports_clip_id ON clip_reports (clip_id);
+-- 9. Ponte de Autenticação Desktop: lookup rápido por hash SHA-256 e por usuário
+CREATE UNIQUE INDEX ix_desktop_auth_codes_code_hash ON desktop_auth_codes (code_hash);
+CREATE INDEX ix_desktop_auth_codes_user_id ON desktop_auth_codes (user_id);
 ```
