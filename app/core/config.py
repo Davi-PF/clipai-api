@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REFRESH_TOKEN_SESSION_EXPIRE_HOURS = 24
 REFRESH_TOKEN_REMEMBER_EXPIRE_DAYS = 30
+DESKTOP_AUTH_CODE_EXPIRE_SECONDS = 60
 
 
 class Settings(BaseSettings):
@@ -53,6 +54,11 @@ class Settings(BaseSettings):
     )
     email_verification_token_expire_hours: int = Field(default=24, ge=1)
     password_reset_token_expire_minutes: int = Field(default=30, ge=1)
+    desktop_auth_code_expire_seconds: int = Field(
+        default=DESKTOP_AUTH_CODE_EXPIRE_SECONDS,
+        ge=15,
+        le=300,
+    )
 
     # Refresh Token Cookie
     refresh_cookie_name: str = "clipai_refresh_token"

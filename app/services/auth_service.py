@@ -3,7 +3,7 @@
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NoReturn
 from uuid import UUID, uuid4
 
 from fastapi import status
@@ -26,6 +26,7 @@ from app.core.security import (
     decrypt_totp_secret,
     encrypt_totp_secret,
     generate_backup_codes,
+    generate_desktop_auth_code,
     generate_refresh_token,
     generate_totp_secret,
     hash_backup_code,
@@ -37,11 +38,18 @@ from app.core.security import (
     verify_totp_code,
 )
 from app.models.user import User
+from app.repositories.desktop_auth_code_repository import DesktopAuthCodeRepository
 from app.repositories.friendship_repository import FriendshipRepository
 from app.repositories.notification_repository import NotificationRepository
 from app.repositories.refresh_token_repository import RefreshTokenRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.auth import (
+    DesktopAuthCodeResponse,
+    DesktopAuthExchangeRequest,
+    DesktopAuthExchangeResponse,
+    DesktopLogoutRequest,
+    DesktopRefreshRequest,
+    DesktopRefreshResponse,
     DiscordAuthMode,
     DiscordAuthUrlResponse,
     DiscordCallbackRequest,
@@ -59,7 +67,7 @@ from app.schemas.auth import (
     TwoFactorSetupResponse,
     TwoFactorVerifyLoginRequest,
 )
-from app.schemas.user import UserAuthSummary, UserRegisteredResponse
+from app.schemas.user import UserAuthSummary, UserMeResponse, UserRegisteredResponse
 from app.services.discord_service import DiscordOAuthService, DiscordUserProfile
 from app.services.email_service import EmailService
 
@@ -80,6 +88,7 @@ class AuthService:
         self._discord_service = discord_service or DiscordOAuthService(settings)
         self._user_repo = UserRepository(session)
         self._refresh_repo = RefreshTokenRepository(session)
+        self._desktop_code_repo = DesktopAuthCodeRepository(session)
         self._friendship_repo = FriendshipRepository(session)
         self._notification_repo = NotificationRepository(session)
 
@@ -760,6 +769,111 @@ class AuthService:
             revoked_at=datetime.now(UTC),
         )
         await self._session.commit()
+
+    async def create_desktop_code(self, current_user: User) -> DesktopAuthCodeResponse:
+        """Generate a short-lived single-use desktop bridge authorization code."""
+        plain_code = generate_desktop_auth_code()
+        ttl_seconds = self._settings.desktop_auth_code_expire_seconds
+        await self._desktop_code_repo.create(
+            user_id=current_user.id,
+            code_hash=hash_token(plain_code),
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds),
+        )
+        await self._session.commit()
+        return DesktopAuthCodeResponse(code=plain_code, expires_in=ttl_seconds)
+
+    async def exchange_desktop_code(
+        self,
+        payload: DesktopAuthExchangeRequest,
+        *,
+        user_agent: str | None,
+        ip_address: str | None,
+    ) -> DesktopAuthExchangeResponse:
+        """Atomically consume a desktop auth code and issue a native token pair."""
+        code_hash = hash_token(payload.code)
+        now = datetime.now(UTC)
+        consumed = await self._desktop_code_repo.consume_atomic(code_hash, now=now)
+        if consumed is None:
+            await self._raise_desktop_code_rejection(code_hash, now=now)
+
+        user = await self._user_repo.get_by_id(consumed.user_id)
+        if user is None or not user.is_active:
+            raise AppError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="INVALID_DESKTOP_CODE",
+                message="Não foi possível autenticar esta conta no aplicativo desktop.",
+            )
+
+        raw_refresh_token = generate_refresh_token()
+        await self._refresh_repo.create(
+            user_id=user.id,
+            token_hash=hash_token(raw_refresh_token),
+            family_id=uuid4(),
+            expires_at=now + self._refresh_token_ttl(remember_me=True),
+            remember_me=True,
+            user_agent=user_agent,
+            ip_address=ip_address,
+        )
+        await self._session.commit()
+
+        access_token = create_access_token(user.id, self._settings)
+        return DesktopAuthExchangeResponse(
+            access_token=access_token,
+            refresh_token=raw_refresh_token,
+            expires_in=self._settings.access_token_expire_minutes * 60,
+            user=UserMeResponse.model_validate(user),
+        )
+
+    async def _raise_desktop_code_rejection(self, code_hash: str, *, now: datetime) -> NoReturn:
+        """Raise a specific PT-BR 400 error explaining why a desktop code was rejected."""
+        existing = await self._desktop_code_repo.get_by_code_hash(code_hash)
+        if existing is not None and existing.used_at is not None:
+            raise AppError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="INVALID_DESKTOP_CODE",
+                message=(
+                    "Este código de autorização já foi utilizado. "
+                    "Gere um novo acesso pelo navegador."
+                ),
+            )
+        if existing is not None and existing.expires_at <= now:
+            raise AppError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="INVALID_DESKTOP_CODE",
+                message=(
+                    "O código de autorização expirou. "
+                    "Inicie o login novamente pelo aplicativo desktop."
+                ),
+            )
+        raise AppError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="INVALID_DESKTOP_CODE",
+            message="Código de autorização desktop inválido.",
+        )
+
+    async def desktop_refresh(
+        self,
+        payload: DesktopRefreshRequest,
+        *,
+        user_agent: str | None,
+        ip_address: str | None,
+    ) -> DesktopRefreshResponse:
+        """Rotate a native desktop refresh token using shared family reuse detection."""
+        refresh_response, new_raw_token, _remember_me = await self.refresh(
+            payload.refresh_token,
+            user_agent=user_agent,
+            ip_address=ip_address,
+        )
+        return DesktopRefreshResponse(
+            access_token=refresh_response.access_token,
+            refresh_token=new_raw_token,
+            token_type=refresh_response.token_type,
+            expires_in=refresh_response.expires_in,
+        )
+
+    async def desktop_logout(self, payload: DesktopLogoutRequest) -> None:
+        """Idempotently revoke a native desktop refresh token."""
+        await self.logout(payload.refresh_token)
 
     async def forgot_password(self, email: str) -> MessageResponse:
         """Send password reset link without disclosing account existence."""

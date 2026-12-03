@@ -74,6 +74,11 @@ def generate_refresh_token() -> str:
     return secrets.token_urlsafe(48)
 
 
+def generate_desktop_auth_code() -> str:
+    """Generate a cryptographically secure single-use desktop authorization code."""
+    return secrets.token_urlsafe(32)
+
+
 def hash_token(raw_token: str) -> str:
     """Compute hex SHA-256 digest for safe database storage of opaque tokens."""
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()

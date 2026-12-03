@@ -25,6 +25,7 @@ from app.core.security import (
     decrypt_totp_secret,
     encrypt_totp_secret,
     generate_backup_codes,
+    generate_desktop_auth_code,
     generate_refresh_token,
     generate_totp_secret,
     hash_backup_code,
@@ -58,6 +59,17 @@ def test_refresh_token_generation_and_hashing() -> None:
     assert first != second
     assert len(hash_token(first)) == 64
     assert hash_token(first) == expected_sha256
+    assert hash_token(first) != hash_token(second)
+
+
+def test_desktop_auth_code_generation_and_hashing() -> None:
+    """Generate distinct URL-safe desktop auth codes and 64-char SHA-256 hashes."""
+    first = generate_desktop_auth_code()
+    second = generate_desktop_auth_code()
+
+    assert len(first) >= 43
+    assert first != second
+    assert len(hash_token(first)) == 64
     assert hash_token(first) != hash_token(second)
 
 

@@ -22,8 +22,9 @@ Nenhuma senha é armazenada ou registrada em logs em texto puro. O CLIPAÍ utili
 
 | Token | Transporte | TTL | Persistência no Banco | Finalidade |
 | :--- | :--- | :---: | :--- | :--- |
-| **Access Token (JWT)** | Header `Authorization: Bearer <token>` (mantido em memória no frontend) | **15 minutos** | Stateless (não persistido) | Autorizar chamadas às rotas da API (`/api/v1/...`). |
-| **Refresh Token (Opaco)** | Cookie `clipai_refresh_token` (`HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`) | **24 horas** (Session Cookie, `remember_me=false`) ou **30 dias** (`Max-Age=2592000`, `remember_me=true`) | Persistido como hash **SHA-256** na tabela `refresh_tokens` (com flag `remember_me`) | Emitir novo par de tokens sem expor credenciais de longa duração ao JavaScript (mitigação contra XSS). |
+| **Access Token (JWT)** | Header `Authorization: Bearer <token>` (mantido em memória no frontend web ou cofre seguro no desktop) | **15 minutos** | Stateless (não persistido) | Autorizar chamadas às rotas da API (`/api/v1/...`). |
+| **Refresh Token Web (Opaco)** | Cookie `clipai_refresh_token` (`HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`) | **24 horas** (Session Cookie, `remember_me=false`) ou **30 dias** (`Max-Age=2592000`, `remember_me=true`) | Persistido como hash **SHA-256** na tabela `refresh_tokens` (com flag `remember_me`) | Emitir novo par de tokens no `clipai-web` sem expor credenciais de longa duração ao JavaScript (mitigação contra XSS). |
+| **Refresh Token Desktop (Opaco)** | Corpo JSON exclusivamente nas rotas dedicadas `/api/v1/auth/desktop/*` (armazenado no cofre nativo do SO pelo `clipai-desktop` Tauri v2) | **30 dias** (`remember_me=true`) | Persistido como hash **SHA-256** na tabela `refresh_tokens` | Permitir autenticação nativa fora do navegador sem relaxar a política `HttpOnly` das rotas web `/auth/refresh` e `/auth/logout`. |
 
 ### 2.2. Claims Obrigatórias do JWT
 Todo JWT emitido pelo backend (`access`, `email_verification`, `password_reset`, e futuramente `2fa_pending`) deve conter a claim `type` (escopo) validada estritamente pelo consumidor:
@@ -100,6 +101,10 @@ Implementado na camada de entrada por IP (e por `user_id` em rotas autenticadas)
 | `POST /api/v1/auth/register` | `5 req / minuto` | Endereço IP | Prevenir criação massiva de contas por bots |
 | `POST /api/v1/auth/login` | `10 req / minuto` | Endereço IP + E-mail | Mitigar força bruta e *credential stuffing* |
 | `POST /api/v1/auth/2fa/verify-login` | `5 req / minuto` | Endereço IP | Mitigar força bruta em códigos TOTP de 6 dígitos e códigos de backup |
+| `POST /api/v1/auth/desktop/code` | `10 req / minuto` | `user_id` | Limitar emissão de códigos temporários para o app desktop |
+| `POST /api/v1/auth/desktop/exchange` | `5 req / minuto` | Endereço IP | Prevenir força bruta e enumeração na troca do código Deep Link |
+| `POST /api/v1/auth/desktop/refresh` | `20 req / minuto` | Endereço IP | Proteger a rotação de tokens do cliente desktop contra abuso |
+| `POST /api/v1/auth/desktop/logout` | `20 req / minuto` | Endereço IP | Limitar tentativas abusivas de revogação no endpoint desktop |
 | `POST /api/v1/auth/discord/callback` | `10 req / minuto` | Endereço IP | Limitar tentativas de troca de código OAuth2 |
 | `POST /api/v1/auth/forgot-password` | `3 req / 15 minutos` | Endereço IP + E-mail | Evitar abuso de cota do Resend e spam |
 | `POST /api/v1/auth/resend-verification` | `3 req / 15 minutos` | Endereço IP + E-mail | Evitar abuso de envio de e-mails |
@@ -144,3 +149,20 @@ Implementado na camada de entrada por IP (e por `user_id` em rotas autenticadas)
 4. **Isolamento e Limpeza de Avatares no Cloudflare R2:**
    - `POST /api/v1/users/me/avatar/upload-url` restringe uploads a `image/jpeg`, `image/png` e `image/webp` com tamanho máximo de **5 MB**, gerando chaves determinísticas em `avatars/{user_id}/avatar-{uuid}.{ext}`.
    - `POST /api/v1/users/me/avatar/confirm` valida o prefixo da chave pertencente ao `user_id`, executa `HeadObject` no R2 e remove automaticamente o `avatar_key` anterior do bucket.
+
+---
+
+## 8. Segurança da Ponte de Autenticação Desktop (Tauri v2 Deep Link)
+
+O aplicativo nativo `clipai-desktop` autentica-se via fluxo *out-of-browser* usando o navegador do sistema (`clipai-web`) e redirecionamento por Deep Link (`clipai://auth/callback?code=...`), preservando integralmente a proteção por cookies `HttpOnly` no frontend web:
+
+1. **Separação Estrita de Superfícies (Web vs. Desktop):**
+   - Os endpoints web `POST /api/v1/auth/refresh` e `POST /api/v1/auth/logout` continuam aceitando **exclusivamente** o cookie `HttpOnly` `clipai_refresh_token` e nunca aceitam `refresh_token` via corpo JSON.
+   - O cliente nativo utiliza rotas dedicadas (`/api/v1/auth/desktop/code`, `/exchange`, `/refresh`, `/logout`), sem emissão de cookies `Set-Cookie`.
+2. **Entropia, Armazenamento em Hash e Janela Curta (60s):**
+   - `POST /api/v1/auth/desktop/code` exige usuário autenticado (`get_current_user`) e gera um código de 256 bits (`secrets.token_urlsafe(32)`).
+   - Apenas o hash **SHA-256** (`code_hash`) é persistido em `desktop_auth_codes`, com validade estrita de **60 segundos**.
+3. **Uso Único Atômico (Anti-Race Condition):**
+   - `POST /api/v1/auth/desktop/exchange` consome o código em uma única instrução SQL atômica (`UPDATE desktop_auth_codes SET used_at = now() WHERE code_hash = :hash AND used_at IS NULL AND expires_at > now() RETURNING ...`), garantindo que requisições concorrentes ou replays não possam reutilizar o mesmo código.
+4. **Rotação, Detecção de Reuso e Revogação Global:**
+   - Os Refresh Tokens emitidos na troca são registrados na mesma tabela `refresh_tokens` (`remember_me = true`), herdando automaticamente a rotação com `family_id`, a detecção de reuso (revogando toda a família ao detectar token já rotacionado) e a revogação global ao redefinir a senha (`POST /api/v1/auth/reset-password`).
