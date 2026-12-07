@@ -72,11 +72,6 @@ class Collection(TimestampMixin, Base):
         server_default=text("false"),
     )
     accent_color: Mapped[str | None] = mapped_column(String(7), nullable=True)
-    discord_webhook_url: Mapped[str | None] = mapped_column(
-        String(512),
-        nullable=True,
-        default=None,
-    )
 
     owner: Mapped["User"] = relationship()
     clip_links: Mapped[list["CollectionClip"]] = relationship(
