@@ -56,7 +56,6 @@ Qualquer resposta com status `4xx` ou `5xx` segue estritamente este contrato:
 | `400` | `INVALID_2FA_CODE` | `"Código de verificação 2FA ou código de backup inválido."` |
 | `400` | `INVALID_DESKTOP_CODE` | `"Código de autorização desktop inválido, expirado ou já utilizado."` |
 | `400` | `DISCORD_OAUTH_FAILED` | `"Código de autorização do Discord inválido ou expirado."` |
-| `400` / `502` | `DISCORD_WEBHOOK_FAILED` | `"O Discord recusou o webhook informado. Verifique se a URL está ativa e correta."` (ou erro temporário `502`) |
 | `400` | `PASSWORD_REQUIRED_BEFORE_UNLINK` | `"Você não possui uma senha cadastrada. Defina uma senha antes de desvincular o Discord para não perder o acesso à sua conta."` |
 | `401` | `INVALID_CREDENTIALS` | `"E-mail ou senha incorretos."` |
 | `401` | `TOKEN_EXPIRED` | `"Sua sessão expirou. Faça login novamente."` |
@@ -566,7 +565,6 @@ Retorna os dados completos do perfil do usuário autenticado, com `display_name`
   "discord_username": "fallen_disc",
   "discord_avatar_url": "https://cdn.discordapp.com/avatars/123456789/abcdef.png?size=256",
   "discord_linked_at": "2026-11-22T12:00:00Z",
-  "discord_webhook_url": "https://discord.com/api/webhooks/123456789012345678/secret_token",
   "is_email_verified": true,
   "is_2fa_enabled": true,
   "is_admin": false,
@@ -574,10 +572,9 @@ Retorna os dados completos do perfil do usuário autenticado, com `display_name`
   "created_at": "2026-11-21T22:00:00Z"
 }
 ```
-> **Privacidade do Token de Webhook:** O campo `discord_webhook_url` contém token de postagem no canal e é retornado **exclusivamente** ao próprio dono em `GET /api/v1/auth/me` e `GET /api/v1/users/me` — **nunca** em `GET /api/v1/users/{username}`, `GET /api/v1/users/search` ou embeds de autor.
 
 ### 5.2. `PATCH /api/v1/users/me`
-Atualiza `display_name` (até 50 caracteres), `bio` (até 240 caracteres), `avatar_source` (`custom`, `discord` ou `none`), `collections_visibility` (`public`, `friends` ou `private` — Teto Global de visibilidade de coleções no perfil) e `discord_webhook_url` (URL oficial de webhook do Discord ou `""`/`null` para limpar) do usuário autenticado. O campo `is_admin` nunca pode ser alterado por este endpoint.
+Atualiza `display_name` (até 50 caracteres), `bio` (até 240 caracteres), `avatar_source` (`custom`, `discord` ou `none`) e `collections_visibility` (`public`, `friends` ou `private` — Teto Global de visibilidade de coleções no perfil) do usuário autenticado. O campo `is_admin` nunca pode ser alterado por este endpoint.
 - **Auth:** Bearer JWT obrigatório
 - **Request Body:**
 ```json
@@ -585,30 +582,10 @@ Atualiza `display_name` (até 50 caracteres), `bio` (até 240 caracteres), `avat
   "display_name": "FalleN",
   "bio": "Professor do CS2.",
   "avatar_source": "custom",
-  "collections_visibility": "friends",
-  "discord_webhook_url": "https://discord.com/api/webhooks/123456789012345678/secret_token"
+  "collections_visibility": "friends"
 }
 ```
-- **Validação Anti-SSRF:** Aceita apenas `^https://(discord\.com|discordapp\.com)/api/webhooks/\d+/[A-Za-z0-9_-]+\Z` (máx. 512 chars), `""` ou `null`. Qualquer outro domínio, HTTP sem TLS ou URL malformada retorna `422 VALIDATION_ERROR` em PT-BR.
 - **Response `200 OK`:** Objeto `UserMeResponse` atualizado.
-
-### 5.2.1. `POST /api/v1/users/me/webhook/test`
-Valida a URL de webhook informada (ou utiliza a `discord_webhook_url` já salva no usuário caso o payload seja omitido) e envia uma mensagem de teste síncrona via `httpx.AsyncClient` (timeout de 5 segundos) para confirmar a conexão com o canal do Discord.
-- **Auth:** Bearer JWT obrigatório (Rate limit: `5 req / minuto` por `user_id`)
-- **Request Body (opcional):**
-```json
-{
-  "webhook_url": "https://discord.com/api/webhooks/123456789012345678/secret_token"
-}
-```
-- **Response `200 OK`:**
-```json
-{
-  "ok": true,
-  "message": "Mensagem de teste enviada com sucesso para o canal do Discord."
-}
-```
-- **Erros:** `400 BAD_REQUEST` (nenhum webhook informado ou salvo), `400` / `502 DISCORD_WEBHOOK_FAILED` (Discord recusou, timeout ou falha de rede), `422 VALIDATION_ERROR` (URL inválida / anti-SSRF), `429 RATE_LIMIT_EXCEEDED`.
 
 ### 5.3. `POST /api/v1/users/me/avatar/upload-url`
 Valida o MIME type (`image/jpeg`, `image/png`, `image/webp`) e o tamanho máximo (`<= 5 MB`) e gera uma Presigned `PUT` URL no Cloudflare R2 na chave `avatars/{user_id}/avatar-{uuid}.{ext}`.
@@ -837,7 +814,7 @@ Valida os metadados do vídeo e da thumbnail, cria o registro `pending_upload` n
 
 ### 7.2. `POST /api/v1/clips/{clip_id}/confirm-upload` (alias: `/confirm`)
 Confirma que o upload direto ao Cloudflare R2 foi concluído, executa `HeadObject` no R2 e altera o `status` do clipe de `pending_upload` para `ready`.
-- **Notificação Automática via Discord Webhook:** Quando o clipe confirmado possui `privacy = "public"` e o autor tem `discord_webhook_url` configurado, agenda via `BackgroundTasks` um disparo assíncrono (timeout 5s, falhas silenciadas em log) enviando **apenas** `content` (e `username: "CLIPAÍ"`), sem `embeds`, no formato `🎬 **{author_name}** publicou um novo clipe[ de **{game_name}**]: {FRONTEND_URL}/c/{slug}`, permitindo que o Discord faça o unfurl nativo de `og:video` em `/c/{slug}`. Clipes `friends` e `unlisted` não disparam webhook.
+- **Notificação Automática via Discord Webhook Global:** Quando o clipe confirmado possui `privacy = "public"` e a variável de ambiente `DISCORD_CLIPS_WEBHOOK_URL` está configurada no servidor, agenda via `BackgroundTasks` um disparo assíncrono (timeout 5s, falhas silenciadas em log) enviando **apenas** `content` (e `username: "CLIPAÍ"`), sem `embeds`, no formato `🎬 **{author_name}** publicou um novo clipe[ de **{game_name}**]: {FRONTEND_URL}/c/{slug}`, permitindo que o Discord faça o unfurl nativo de `og:video` em `/c/{slug}`. Clipes `friends` e `unlisted` não disparam webhook.
 - **Auth:** Bearer JWT obrigatório (apenas o autor do clipe)
 - **Request Body:** Nenhum
 - **Response `200 OK`:** Objeto `ClipDetailResponse` (ver `GET /api/v1/clips/{slug}`).
@@ -1145,7 +1122,7 @@ Lista coleções acessíveis ao usuário (com `mine=true` para gerenciar as pró
 - **Response `200 OK`:** Envelope paginado de `CollectionSummaryResponse`.
 
 ### 8.2. `POST /api/v1/collections`
-Cria uma nova coleção (playlist) de clipes. Aceita `title` (ou alias `name`), `description`, `privacy` (`public`, `friends` ou `private`; `unlisted` mantido apenas para compatibilidade legada), `show_on_profile` (`boolean`, padrão `false`), `accent_color` (`#RRGGBB` opcional) e `discord_webhook_url` (URL oficial de webhook do Discord validada contra SSRF, ou `""`/`null`). Cada usuário pode possuir no máximo **20 coleções**.
+Cria uma nova coleção (playlist) de clipes. Aceita `title` (ou alias `name`), `description`, `privacy` (`public`, `friends` ou `private`; `unlisted` mantido apenas para compatibilidade legada), `show_on_profile` (`boolean`, padrão `false`) e `accent_color` (`#RRGGBB` opcional). Cada usuário pode possuir no máximo **20 coleções**.
 - **Auth:** Bearer JWT obrigatório (`is_email_verified = true`)
 - **Erros:** `409 COLLECTION_LIMIT_REACHED` (quando o usuário já possui 20 coleções), `403 EMAIL_NOT_VERIFIED`, `422 VALIDATION_ERROR`.
 - **Request Body:**
@@ -1155,8 +1132,7 @@ Cria uma nova coleção (playlist) de clipes. Aceita `title` (ou alias `name`), 
   "description": "Compilado de rounds 1vX.",
   "privacy": "public",
   "show_on_profile": true,
-  "accent_color": "#2EB886",
-  "discord_webhook_url": "https://discord.com/api/webhooks/123456789012345678/secret_token"
+  "accent_color": "#2EB886"
 }
 ```
 - **Response `201 Created`:**
@@ -1170,7 +1146,6 @@ Cria uma nova coleção (playlist) de clipes. Aceita `title` (ou alias `name`), 
   "effective_privacy": "public",
   "show_on_profile": true,
   "accent_color": "#2EB886",
-  "discord_webhook_url": "https://discord.com/api/webhooks/123456789012345678/secret_token",
   "clips_count": 0,
   "cover_thumbnail_url": null,
   "preview_thumbnails": [],
@@ -1249,7 +1224,6 @@ Retorna os metadados da coleção e a lista paginada e ordenada de clipes `statu
   "effective_privacy": "public",
   "show_on_profile": true,
   "accent_color": "#2EB886",
-  "discord_webhook_url": null,
   "clips_count": 1,
   "owner": {
     "id": "550e8400-e29b-41d4-a716-446655440000",
@@ -1287,12 +1261,10 @@ Retorna os metadados da coleção e a lista paginada e ordenada de clipes `statu
 ```
 > **Restrição de Privacidade de Metadados Técnicos:** Assim como nos demais endpoints de clipes, `file_size_bytes` e `technical_metadata` em `clips[].clip` são preenchidos apenas para o proprietário de cada clipe e retornados como `null` para terceiros e visitantes anônimos.
 
-> **Privacidade do Webhook da Coleção:** Em todas as respostas de coleção (`GET /api/v1/collections`, `GET /api/v1/users/{username}/collections`, `GET /api/v1/collections/{collection_id}`), o campo `discord_webhook_url` é retornado **apenas** quando `current_user.id == collection.user_id`; para terceiros e anônimos, é sempre `null`.
-
 ### 8.5. `PATCH /api/v1/collections/{collection_id}`
-Atualiza título (`title`/`name`), descrição, cor de destaque (`accent_color`), privacidade (`public`, `friends` ou `private`), exibição na vitrine do perfil (`show_on_profile`) ou webhook do Discord (`discord_webhook_url`, aceitando `""`/`null` para limpar).
+Atualiza título (`title`/`name`), descrição, cor de destaque (`accent_color`), privacidade (`public`, `friends` ou `private`) ou exibição na vitrine do perfil (`show_on_profile`).
 - **Auth:** Bearer JWT obrigatório (apenas o dono da coleção)
-- **Request Body:** `{ "title": "...", "description": "...", "privacy": "private", "show_on_profile": true, "accent_color": "#E8B04B", "discord_webhook_url": "https://discord.com/api/webhooks/..." }`
+- **Request Body:** `{ "title": "...", "description": "...", "privacy": "private", "show_on_profile": true, "accent_color": "#E8B04B" }`
 - **Response `200 OK`:** `CollectionSummaryResponse` atualizado.
 
 ### 8.6. `DELETE /api/v1/collections/{collection_id}`
@@ -1301,7 +1273,7 @@ Exclui a coleção (não exclui os clipes originais, apenas os vínculos em `col
 - **Response `204 No Content`**
 
 ### 8.7. `POST /api/v1/collections/{collection_id}/clips`
-Adiciona um clipe (`status = 'ready'`) a uma coleção do usuário de forma idempotente. Quando um novo clipe adicionado tiver `status = 'ready'` e `privacy = 'public'`, e a coleção possuir `discord_webhook_url` configurado, agenda via `BackgroundTasks` o envio assíncrono (timeout 5s, apenas `content` + `username: "CLIPAÍ"`, sem `embeds`) para o webhook da coleção.
+Adiciona um clipe (`status = 'ready'`) a uma coleção do usuário de forma idempotente.
 - **Auth:** Bearer JWT obrigatório (apenas o dono da coleção)
 - **Request Body:**
 ```json

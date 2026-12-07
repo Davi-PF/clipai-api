@@ -61,7 +61,6 @@ erDiagram
         varchar discord_username
         varchar discord_avatar_url
         timestamptz discord_linked_at
-        varchar discord_webhook_url
         boolean is_email_verified
         boolean is_active
         boolean is_admin
@@ -146,7 +145,6 @@ erDiagram
         varchar privacy
         boolean show_on_profile
         varchar accent_color
-        varchar discord_webhook_url
         timestamptz created_at
         timestamptz updated_at
     }
@@ -250,7 +248,6 @@ Armazena as contas de usuários, perfil customizado (avatar no R2), vínculo com
 | `discord_username` | `VARCHAR(100)` | Sim | `NULL` | Username da conta Discord vinculada |
 | `discord_avatar_url` | `VARCHAR(512)` | Sim | `NULL` | URL do avatar no CDN do Discord |
 | `discord_linked_at` | `TIMESTAMPTZ` | Sim | `NULL` | Timestamp em que o Discord foi vinculado |
-| `discord_webhook_url` | `VARCHAR(512)` | Sim | `NULL` | URL oficial de webhook do Discord (`https://(discord\.com|discordapp\.com)/api/webhooks/...`) validada contra SSRF; retornada **apenas** para o próprio usuário |
 | `is_email_verified` | `BOOLEAN` | Não | `false` | Atualizado após confirmação via Resend ou login Discord com `verified: true` |
 | `is_active` | `BOOLEAN` | Não | `true` | `false` bloqueia login e revoga acesso |
 | `is_admin` | `BOOLEAN` | Não | `false` | Concede acesso administrativo às rotas `/api/v1/admin/*`; nunca alterável via `PATCH /api/v1/users/me` |
@@ -361,7 +358,6 @@ Coleções (playlists) criadas pelos usuários para organizar clipes.
 | `privacy` | `VARCHAR(20)` | Não | `'public'` | `CHECK (privacy IN ('public', 'friends', 'private', 'unlisted'))` (`unlisted` mantido apenas para compatibilidade de dados legados e nunca listado no perfil) |
 | `show_on_profile` | `BOOLEAN` | Não | `false` | Define se a coleção é exibida na vitrine pública do perfil `/u/[username]` (sujeita ao Teto Global `users.collections_visibility`) |
 | `accent_color` | `VARCHAR(7)` | Sim | `NULL` | Cor hexadecimal opcional (`#RRGGBB`) para destaque no leque Bento |
-| `discord_webhook_url` | `VARCHAR(512)` | Sim | `NULL` | URL oficial de webhook do Discord da coleção (validada contra SSRF); retornada **apenas** quando `current_user.id == collection.user_id` |
 | `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp de criação |
 | `updated_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp de atualização |
 
