@@ -93,6 +93,12 @@ class User(TimestampMixin, Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    # Discord Webhook notifications (owner-only secret URL)
+    discord_webhook_url: Mapped[str | None] = mapped_column(
+        String(512),
+        nullable=True,
+        default=None,
+    )
     # 2FA TOTP (PyOTP + Fernet)
     is_2fa_enabled: Mapped[bool] = mapped_column(
         Boolean,

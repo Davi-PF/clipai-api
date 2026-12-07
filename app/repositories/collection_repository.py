@@ -44,6 +44,7 @@ class CollectionRepository:
         privacy: str,
         accent_color: str | None,
         show_on_profile: bool = False,
+        discord_webhook_url: str | None = None,
     ) -> Collection:
         """Create a new collection and flush to assign database defaults."""
         collection = Collection(
@@ -53,6 +54,7 @@ class CollectionRepository:
             privacy=privacy,
             show_on_profile=show_on_profile,
             accent_color=accent_color,
+            discord_webhook_url=discord_webhook_url,
         )
         self._session.add(collection)
         await self._session.flush()
