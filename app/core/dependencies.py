@@ -1,8 +1,9 @@
 """FastAPI authentication and authorization dependencies."""
 
+import secrets
 from uuid import UUID
 
-from fastapi import Depends, status
+from fastapi import Depends, Header, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,3 +99,26 @@ async def get_admin_user(
             message="Acesso restrito a administradores.",
         )
     return current_user
+
+
+async def verify_bot_api_key(
+    x_bot_api_key: str | None = Header(default=None, alias="X-Bot-Api-Key"),
+    settings: Settings = Depends(get_settings),
+) -> None:
+    """Validate shared service-to-service API key for Discord bot endpoints."""
+    configured_key = settings.bot_api_key.get_secret_value().strip()
+    if not configured_key:
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="FORBIDDEN",
+            message="A integração com o bot não está configurada neste ambiente.",
+        )
+    if not x_bot_api_key or not secrets.compare_digest(
+        x_bot_api_key.strip(),
+        configured_key,
+    ):
+        raise AppError(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            code="INVALID_TOKEN",
+            message="Chave de API do bot ausente ou inválida.",
+        )

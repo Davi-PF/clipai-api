@@ -12,6 +12,7 @@ from app.core.exceptions import register_exception_handlers
 from app.routers.admin import router as admin_router
 from app.routers.analytics import router as analytics_router
 from app.routers.auth import router as auth_router
+from app.routers.bot import router as bot_router
 from app.routers.clips import router as clips_router
 from app.routers.collections import router as collections_router
 from app.routers.friends import router as friends_router
@@ -71,6 +72,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(invites_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(notifications_router, prefix=resolved_settings.api_v1_prefix)
     application.include_router(admin_router, prefix=resolved_settings.api_v1_prefix)
+    application.include_router(bot_router, prefix=resolved_settings.api_v1_prefix)
 
     return application
 

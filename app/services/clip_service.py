@@ -292,6 +292,33 @@ class ClipService:
             total=total,
         )
 
+    async def get_random_clip(
+        self,
+        *,
+        game: str | None = None,
+        exclude_id: UUID | None = None,
+        current_user: User | None = None,
+    ) -> ClipDetailResponse:
+        """Return one random ready public clip, optionally filtered by game and excluded ID."""
+        clip = await self._clip_repo.get_random_public_clip(
+            game=game,
+            exclude_id=exclude_id,
+        )
+        if clip is None:
+            raise AppError(
+                status_code=status.HTTP_404_NOT_FOUND,
+                code="RESOURCE_NOT_FOUND",
+                message="Nenhum clipe público disponível foi encontrado.",
+            )
+
+        liked_ids, favorited_ids = await self._load_user_interaction_sets([clip], current_user)
+        return self._to_detail_response(
+            clip,
+            current_user=current_user,
+            is_liked=clip.id in liked_ids,
+            is_favorited=clip.id in favorited_ids,
+        )
+
     async def get_clip_detail(
         self,
         identifier: str,

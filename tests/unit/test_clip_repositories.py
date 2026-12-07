@@ -170,12 +170,14 @@ async def test_clip_repository_featured_most_viewed_period_and_view_recording() 
     assert added_view.clip_id == clip_id
     assert added_view.viewer_id == viewer_id
 
-    # Test featured/most_viewed/recent combinations across period windows
+    # Test featured/most_viewed/recent/popular combinations across period windows
     for sort_opt, period_opt in [
         ("featured", "all"),
         ("featured", "7d"),
         ("most_viewed", "all"),
         ("most_viewed", "30d"),
+        ("popular", "7d"),
+        ("popular", "30d"),
         ("recent", "7d"),
     ]:
         count_res = MagicMock()
@@ -194,6 +196,9 @@ async def test_clip_repository_featured_most_viewed_period_and_view_recording() 
             assert "favorites_count" in compiled_sql or "period_favorites" in compiled_sql
         if sort_opt == "most_viewed":
             assert "views_count" in compiled_sql or "clip_views" in compiled_sql
+        if sort_opt == "popular":
+            assert "clips.created_at >=" in compiled_sql
+            assert "clips.likes_count" in compiled_sql
 
     top_res = MagicMock()
     top_res.scalar_one_or_none.return_value = clip_id
@@ -238,3 +243,32 @@ async def test_clip_repository_lightweight_lookup_and_union_interaction_query() 
     joined_sql = str(session.execute.call_args[0][0].compile(dialect=postgresql.dialect()))
     assert "LEFT OUTER JOIN users" in joined_sql
     assert "LEFT OUTER JOIN games" in joined_sql
+
+
+async def test_clip_repository_get_random_public_clip_sql_filters() -> None:
+    """Verify get_random_public_clip filters ready public clips, game, exclude_id, and random."""
+    session = AsyncMock(spec=AsyncSession)
+    repo = ClipRepository(session)
+    game_id = uuid4()
+    exclude_id = uuid4()
+
+    res = MagicMock()
+    res.scalar_one_or_none.return_value = None
+    session.execute.return_value = res
+
+    assert await repo.get_random_public_clip() is None
+    base_sql = str(session.execute.call_args[0][0].compile(dialect=postgresql.dialect()))
+    assert "clips.status =" in base_sql
+    assert "clips.privacy =" in base_sql
+    assert "ORDER BY random()" in base_sql
+    assert "LIMIT" in base_sql
+
+    await repo.get_random_public_clip(game="cs2", exclude_id=exclude_id)
+    slug_sql = str(session.execute.call_args[0][0].compile(dialect=postgresql.dialect()))
+    assert "lower(games.slug)" in slug_sql
+    assert "ILIKE" in slug_sql
+    assert "clips.id !=" in slug_sql
+
+    await repo.get_random_public_clip(game=str(game_id))
+    uuid_sql = str(session.execute.call_args[0][0].compile(dialect=postgresql.dialect()))
+    assert "clips.game_id =" in uuid_sql

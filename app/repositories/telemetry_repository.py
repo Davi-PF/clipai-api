@@ -4,9 +4,12 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from uuid import UUID
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import joinedload, selectinload
 
+from app.core.privacy import is_accepted_friend_clause
+from app.models.clip import Clip
 from app.models.telemetry import ClipWatchSession
 
 
@@ -178,3 +181,44 @@ class TelemetryRepository:
             )
             for day_value, sessions_count, watch_seconds in rows
         ]
+
+    async def list_recent_viewed_clips_by_viewer(
+        self,
+        viewer_id: UUID,
+        *,
+        limit: int = 10,
+    ) -> list[tuple[Clip, datetime]]:
+        """Return distinct ready clips recently watched by viewer_id ordered by updated_at DESC."""
+        recent_sq = (
+            select(
+                ClipWatchSession.clip_id.label("clip_id"),
+                func.max(ClipWatchSession.updated_at).label("last_watched_at"),
+            )
+            .where(ClipWatchSession.viewer_id == viewer_id)
+            .group_by(ClipWatchSession.clip_id)
+            .subquery()
+        )
+        stmt = (
+            select(Clip, recent_sq.c.last_watched_at)
+            .join(recent_sq, Clip.id == recent_sq.c.clip_id)
+            .options(
+                joinedload(Clip.author),
+                joinedload(Clip.game),
+                selectinload(Clip.tags),
+            )
+            .where(
+                Clip.status == "ready",
+                or_(
+                    Clip.privacy.in_(("public", "unlisted")),
+                    Clip.user_id == viewer_id,
+                    and_(
+                        Clip.privacy == "friends",
+                        is_accepted_friend_clause(viewer_id, Clip.user_id),
+                    ),
+                ),
+            )
+            .order_by(recent_sq.c.last_watched_at.desc(), Clip.id.desc())
+            .limit(limit)
+        )
+        result = await self._session.execute(stmt)
+        return [(clip, watched_at) for clip, watched_at in result.all()]

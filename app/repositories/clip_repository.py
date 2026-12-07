@@ -54,6 +54,42 @@ class ClipRepository:
             return await self.get_by_slug(identifier)
         return await self.get_by_id(clip_id)
 
+    async def get_random_public_clip(
+        self,
+        *,
+        game: str | None = None,
+        exclude_id: UUID | None = None,
+    ) -> Clip | None:
+        """Fetch one random ready public clip, optionally filtered by game and excluded ID."""
+        stmt = (
+            select(Clip)
+            .options(*self._base_load_options())
+            .where(Clip.status == "ready", Clip.privacy == "public")
+        )
+        if game and game.strip():
+            stmt = stmt.where(self._build_random_game_filter(game))
+        if exclude_id is not None:
+            stmt = stmt.where(Clip.id != exclude_id)
+        stmt = stmt.order_by(func.random()).limit(1)
+        result = await self._session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    @staticmethod
+    def _build_random_game_filter(game: str) -> Any:
+        """Build SQLAlchemy filter matching a game by UUID, slug, or partial name."""
+        cleaned = game.strip()
+        try:
+            parsed_game_id = UUID(cleaned)
+        except ValueError:
+            lowered = cleaned.lower()
+            return Clip.game.has(
+                or_(
+                    func.lower(Game.slug) == lowered,
+                    Game.name.ilike(f"%{cleaned}%"),
+                )
+            )
+        return Clip.game_id == parsed_game_id
+
     async def count_pending_by_user(self, user_id: UUID) -> int:
         """Count pending_upload clips owned by the given user."""
         stmt = select(func.count(Clip.id)).where(

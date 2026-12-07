@@ -14,6 +14,7 @@
 | `Content-Type: application/json` | Sim (em `POST`/`PATCH`) | Tipo de mídia das requisições à API. |
 | `Authorization: Bearer <access_token>` | Rotas autenticadas | Token JWT de acesso (TTL: 15 minutos). |
 | `Cookie: clipai_refresh_token=<token>` | `/auth/refresh` e `/auth/logout` | Cookie `HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`. |
+| `X-Bot-Api-Key: <bot_api_key>` | Rotas `/api/v1/bot/*` | Chave compartilhada de serviço (`BOT_API_KEY`) para o bot oficial do Discord. |
 
 ### 1.2. Envelope Padronizado de Paginação
 Todas as rotas de listagem aceitam os query params `page` (default: `1`, mín: `1`) e `page_size` (default: `20`, mín: `1`, máx: `50`) e retornam:
@@ -846,7 +847,7 @@ Lista paginada de clipes (`status = 'ready'`) com suporte a busca, filtros e reg
   - `favorited` (opcional, default `false`): Lista apenas clipes favoritados pelo usuário autenticado (requer auth)
   - `collection_id` (opcional): Filtra clipes pertencentes à coleção informada
   - `sort` (opcional): `recent` (default), `popular`, `featured` (destaques ranqueados por `favorites * 2 + likes`, exigindo ao menos 1 interação) ou `most_viewed` (mais vistos com `views > 0`)
-  - `period` (opcional): `7d`, `30d` ou `all` (default `all`) — janela temporal de engajamento (`clip_likes`, `clip_favorites`, `clip_views`) para `featured` e `most_viewed`, ou criação em `recent`
+  - `period` (opcional): `7d`, `30d` ou `all` (default `all`) — janela temporal de engajamento (`clip_likes`, `clip_favorites`, `clip_views`) para `featured` e `most_viewed`, ou data de criação (`clips.created_at`) para `recent` e `popular`
   - `page` (default: `1`), `page_size` (default: `20`, máx: `50`)
 - **Response `200 OK`:**
 ```json
@@ -908,6 +909,17 @@ Lista paginada de clipes (`status = 'ready'`) com suporte a busca, filtros e reg
 }
 ```
 > **Restrição de Privacidade de Metadados Técnicos:** Os campos `file_size_bytes` e `technical_metadata` são retornados **exclusivamente para o proprietário do clipe** (`current_user.id == clip.user_id`). Para terceiros autenticados e visitantes anônimos, ambos os campos são retornados como `null` (mantendo `duration_seconds` disponível para player e cards).
+
+---
+
+### 7.3.1. `GET /api/v1/clips/random`
+Sorteia aleatoriamente **1 clipe** público e pronto (`status = 'ready'` e `privacy = 'public'`) no PostgreSQL (`ORDER BY RANDOM() LIMIT 1`).
+- **Auth:** Opcional (visitantes anônimos acessam normalmente; Bearer JWT calcula apenas `is_liked_by_me`, `is_favorited_by_me` e exibe `file_size_bytes`/`technical_metadata` se for o próprio autor)
+- **Query Params:**
+  - `game` (opcional): Filtra por `slug`, nome parcial (case-insensitive) ou UUID do jogo
+  - `exclude_id` (opcional): UUID de um clipe a excluir do sorteio (evita repetição em sequência)
+- **Response `200 OK`:** Objeto `ClipDetailResponse` (ver `GET /api/v1/clips/{slug}`).
+- **Erros:** `404 RESOURCE_NOT_FOUND` (`"Nenhum clipe público disponível foi encontrado."`), `422 VALIDATION_ERROR`.
 
 ---
 
@@ -1897,3 +1909,62 @@ Suspende (`is_active: false`) ou reativa (`is_active: true`) uma conta de usuár
 ```
 - **Response `200 OK`:** `AdminUserItemResponse` atualizado.
 - **Erros:** `400 BAD_REQUEST` (auto-suspensão), `403 FORBIDDEN` (tentativa de suspender outro admin), `404 RESOURCE_NOT_FOUND`.
+
+---
+
+## 14. Endpoints — Integração Bot Discord (`/api/v1/bot`)
+
+Rotas de serviço protegidas exclusivamente pelo header `X-Bot-Api-Key` validado contra a variável de ambiente `BOT_API_KEY` (em tempo constante via `secrets.compare_digest`).
+
+### 14.1. `GET /api/v1/bot/users/{discord_id}/recent-views`
+Busca a conta ativa vinculada ao `discord_id` informado e retorna os últimos clipes distintos (`status = 'ready'`, visíveis ao usuário) assistidos por ele em `clip_watch_sessions`, ordenados pela sessão mais recente (`MAX(updated_at) DESC`).
+- **Auth:** Header `X-Bot-Api-Key` obrigatório
+- **Query Params:**
+  - `limit` (opcional, `1..10`, default `10`): Quantidade máxima de clipes distintos retornados
+- **Response `200 OK` (`BotRecentViewsResponse`):**
+```json
+{
+  "discord_id": "112233445566778899",
+  "user": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "username": "fallen_br",
+    "display_name": "FalleN",
+    "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400.webp",
+    "discord_username": "fallen_disc"
+  },
+  "items": [
+    {
+      "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+      "slug": "xK9mP2qR7zA",
+      "title": "Clutch 1v4 de AWP na Mirage",
+      "privacy": "public",
+      "video_url": "https://cdn.clipai.com.br/clips/550e.../9b1d.../video.mp4",
+      "thumbnail_url": "https://cdn.clipai.com.br/clips/550e.../9b1d.../thumb.webp",
+      "duration_seconds": 34.5,
+      "views_count": 128,
+      "likes_count": 24,
+      "favorites_count": 7,
+      "author": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "username": "fallen_br",
+        "display_name": "FalleN",
+        "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400.webp",
+        "discord_linked": true,
+        "discord_username": "fallen_disc",
+        "is_2fa_enabled": false,
+        "has_password": true
+      },
+      "game": {
+        "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "name": "CS2",
+        "slug": "cs2"
+      },
+      "tags": ["clutch", "awp"],
+      "created_at": "2026-11-21T22:05:00Z",
+      "watched_at": "2026-12-07T14:50:00Z"
+    }
+  ],
+  "total": 1
+}
+```
+- **Erros:** `401 INVALID_TOKEN` (header ausente ou inválido), `403 FORBIDDEN` (`BOT_API_KEY` não configurada no ambiente), `404 RESOURCE_NOT_FOUND` (`"Nenhuma conta CLIPAÍ vinculada a este usuário do Discord foi encontrada."`), `422 VALIDATION_ERROR`.

@@ -170,6 +170,25 @@ async def list_clips(
 
 
 @router.get(
+    "/random",
+    response_model=ClipDetailResponse,
+    summary="Retorna um clipe público aleatório pronto para reprodução",
+)
+async def get_random_clip(
+    game: str | None = Query(default=None, max_length=120),
+    exclude_id: UUID | None = Query(default=None),
+    current_user: User | None = Depends(get_optional_user),
+    clip_service: ClipService = Depends(get_clip_service),
+) -> ClipDetailResponse:
+    """Return a randomly selected public ready clip."""
+    return await clip_service.get_random_clip(
+        game=game,
+        exclude_id=exclude_id,
+        current_user=current_user,
+    )
+
+
+@router.get(
     "/{clip_ref}",
     response_model=ClipDetailResponse,
     summary="Retorna detalhes completos do clipe por slug ou UUID",
