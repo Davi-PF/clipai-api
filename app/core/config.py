@@ -75,6 +75,9 @@ class Settings(BaseSettings):
     discord_client_secret: SecretStr | None = None
     discord_redirect_uri: str = "http://localhost:3000/auth/discord/callback"
 
+    # Discord Bot Integration (Service-to-Service)
+    bot_api_key: SecretStr = SecretStr("")
+
     # Cloudflare R2 (S3 Compatible Storage)
     r2_account_id: str
     r2_endpoint_url: str | None = None
