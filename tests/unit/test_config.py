@@ -24,6 +24,7 @@ def _valid_env_overrides() -> dict[str, str]:
 
 def test_settings_loads_valid_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify required settings and defaults load properly from environment."""
+    monkeypatch.delenv("BOT_API_KEY", raising=False)
     for key, value in _valid_env_overrides().items():
         monkeypatch.setenv(key, value)
 
@@ -42,6 +43,19 @@ def test_settings_loads_valid_configuration(monkeypatch: pytest.MonkeyPatch) -> 
     assert settings.totp_issuer_name == "CLIPAÍ"
     assert settings.max_avatar_size_bytes == 5_242_880
     assert settings.discord_redirect_uri == "http://localhost:3000/auth/discord/callback"
+    assert settings.bot_api_key.get_secret_value() == ""
+
+
+def test_settings_loads_bot_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify BOT_API_KEY loads into a SecretStr when configured."""
+    generated_key = secrets.token_hex(16)
+    env = _valid_env_overrides()
+    env["BOT_API_KEY"] = generated_key
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    settings = Settings(_env_file=None)
+    assert settings.bot_api_key.get_secret_value() == generated_key
 
 
 def test_settings_rejects_non_async_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
