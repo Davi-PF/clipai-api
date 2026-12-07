@@ -1,11 +1,16 @@
 """Users HTTP router (/api/v1/users)."""
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.core.dependencies import get_current_user, get_optional_user
+from app.core.dependencies import (
+    get_current_user,
+    get_discord_webhook_service,
+    get_optional_user,
+)
+from app.core.rate_limit import check_user_rate_limit
 from app.models.user import User
 from app.routers.clips import get_clip_service, get_storage_service
 from app.routers.collections import get_collection_service
@@ -20,9 +25,12 @@ from app.schemas.user import (
     UserPublicResponse,
     UserSearchItemResponse,
     UserUpdateRequest,
+    WebhookTestRequest,
+    WebhookTestResponse,
 )
 from app.services.clip_service import ClipService
 from app.services.collection_service import CollectionService
+from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.storage_service import StorageService
 from app.services.user_service import UserService
 
@@ -33,12 +41,14 @@ def get_user_service(
     session: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
     storage_service: StorageService = Depends(get_storage_service),
+    webhook_service: DiscordWebhookService = Depends(get_discord_webhook_service),
 ) -> UserService:
     """Provide UserService dependency."""
     return UserService(
         session=session,
         settings=settings,
         storage_service=storage_service,
+        webhook_service=webhook_service,
     )
 
 
@@ -57,7 +67,7 @@ async def get_current_user_profile(
 @router.patch(
     "/me",
     response_model=UserMeResponse,
-    summary="Atualiza nome de exibição, biografia e origem do avatar",
+    summary="Atualiza nome de exibição, biografia, avatar, coleções e webhook do Discord",
 )
 async def update_current_user_profile(
     payload: UserUpdateRequest,
@@ -66,6 +76,26 @@ async def update_current_user_profile(
 ) -> UserMeResponse:
     """Update authenticated user profile fields."""
     return await user_service.update_profile(current_user, payload)
+
+
+@router.post(
+    "/me/webhook/test",
+    response_model=WebhookTestResponse,
+    summary="Envia uma mensagem de teste para o webhook do Discord informado ou salvo",
+)
+async def test_current_user_webhook(
+    payload: WebhookTestRequest | None = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    user_service: UserService = Depends(get_user_service),
+) -> WebhookTestResponse:
+    """Validate and dispatch a test message to a Discord webhook (rate-limited)."""
+    await check_user_rate_limit(
+        scope="users_webhook_test",
+        user_id=current_user.id,
+        max_requests=5,
+        window_seconds=60,
+    )
+    return await user_service.test_discord_webhook(current_user, payload)
 
 
 @router.post(

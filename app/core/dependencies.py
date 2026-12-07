@@ -13,6 +13,7 @@ from app.core.exceptions import AppError
 from app.core.security import TokenType, decode_jwt_token
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
+from app.services.discord_webhook_service import DiscordWebhookService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -122,3 +123,10 @@ async def verify_bot_api_key(
             code="INVALID_TOKEN",
             message="Chave de API do bot ausente ou inválida.",
         )
+
+
+def get_discord_webhook_service(
+    settings: Settings = Depends(get_settings),
+) -> DiscordWebhookService:
+    """Provide DiscordWebhookService dependency."""
+    return DiscordWebhookService(settings=settings)

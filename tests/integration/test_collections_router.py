@@ -298,6 +298,7 @@ class _FakeCollectionRepo:
         privacy: str,
         accent_color: str | None,
         show_on_profile: bool = False,
+        discord_webhook_url: str | None = None,
     ) -> Collection:
         now = datetime.now(UTC)
         coll = Collection(
@@ -308,6 +309,7 @@ class _FakeCollectionRepo:
             privacy=privacy,
             show_on_profile=show_on_profile,
             accent_color=accent_color,
+            discord_webhook_url=discord_webhook_url,
             owner=self._store.users[user_id],
             created_at=now,
             updated_at=now,

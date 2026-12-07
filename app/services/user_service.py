@@ -24,9 +24,12 @@ from app.schemas.user import (
     UserPublicStats,
     UserSearchItemResponse,
     UserUpdateRequest,
+    WebhookTestRequest,
+    WebhookTestResponse,
     resolve_display_name,
     resolve_user_avatar_url,
 )
+from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.storage_service import StorageService
 
 _ALLOWED_AVATAR_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
@@ -41,10 +44,12 @@ class UserService:
         session: AsyncSession,
         settings: Settings,
         storage_service: StorageService,
+        webhook_service: DiscordWebhookService | None = None,
     ) -> None:
         self._session = session
         self._settings = settings
         self._storage = storage_service
+        self._webhook_service = webhook_service or DiscordWebhookService(settings=settings)
         self._user_repo = UserRepository(session)
         self._friendship_repo = FriendshipRepository(session)
 
@@ -69,10 +74,36 @@ class UserService:
             )
         if "collections_visibility" in fields_set and payload.collections_visibility is not None:
             current_user.collections_visibility = payload.collections_visibility
+        if "discord_webhook_url" in fields_set:
+            current_user.discord_webhook_url = payload.discord_webhook_url
 
         await self._user_repo.save(current_user)
         await self._session.commit()
         return UserMeResponse.model_validate(current_user)
+
+    async def test_discord_webhook(
+        self,
+        current_user: User,
+        payload: WebhookTestRequest | None = None,
+    ) -> WebhookTestResponse:
+        """Send a test message to the provided or saved Discord webhook URL."""
+        target_url = (
+            payload.webhook_url
+            if payload is not None and payload.webhook_url is not None
+            else current_user.discord_webhook_url
+        )
+        if not target_url:
+            raise AppError(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                code="BAD_REQUEST",
+                message="Nenhum webhook do Discord foi informado ou configurado na sua conta.",
+            )
+
+        await self._webhook_service.send_test_message(target_url)
+        return WebhookTestResponse(
+            ok=True,
+            message="Mensagem de teste enviada com sucesso para o canal do Discord.",
+        )
 
     async def create_avatar_upload_url(
         self,

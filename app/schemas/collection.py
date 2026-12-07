@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.privacy import CollectionPrivacy, CollectionsVisibility
+from app.core.validators import validate_discord_webhook_url
 from app.schemas.clip import TechnicalMetadataSchema
 from app.schemas.user import enrich_user_payload
 
@@ -39,6 +40,7 @@ class CollectionCreateRequest(BaseModel):
     privacy: CollectionPrivacy = "public"
     show_on_profile: bool = False
     accent_color: str | None = Field(default=None, max_length=7)
+    discord_webhook_url: str | None = None
 
     @field_validator("title")
     @classmethod
@@ -65,6 +67,12 @@ class CollectionCreateRequest(BaseModel):
         """Validate optional hex color."""
         return _validate_accent_color(value)
 
+    @field_validator("discord_webhook_url")
+    @classmethod
+    def validate_webhook_url(cls, value: str | None) -> str | None:
+        """Validate official Discord webhook URL or normalize blank string to None."""
+        return validate_discord_webhook_url(value)
+
 
 class CollectionUpdateRequest(BaseModel):
     """Payload for PATCH /api/v1/collections/{collection_id}."""
@@ -79,6 +87,7 @@ class CollectionUpdateRequest(BaseModel):
     privacy: CollectionPrivacy | None = None
     show_on_profile: bool | None = None
     accent_color: str | None = Field(default=None, max_length=7)
+    discord_webhook_url: str | None = None
 
     @field_validator("title")
     @classmethod
@@ -97,6 +106,12 @@ class CollectionUpdateRequest(BaseModel):
     def validate_optional_color(cls, value: str | None) -> str | None:
         """Validate optional hex color."""
         return _validate_accent_color(value)
+
+    @field_validator("discord_webhook_url")
+    @classmethod
+    def validate_optional_webhook_url(cls, value: str | None) -> str | None:
+        """Validate official Discord webhook URL or normalize blank string to None."""
+        return validate_discord_webhook_url(value)
 
 
 class CollectionOwnerSummary(BaseModel):
@@ -130,6 +145,7 @@ class CollectionSummaryResponse(BaseModel):
     effective_privacy: CollectionsVisibility
     show_on_profile: bool = False
     accent_color: str | None
+    discord_webhook_url: str | None = None
     clips_count: int
     cover_thumbnail_url: str | None = None
     preview_thumbnails: list[str]
@@ -182,6 +198,7 @@ class CollectionDetailResponse(BaseModel):
     effective_privacy: CollectionsVisibility
     show_on_profile: bool = False
     accent_color: str | None
+    discord_webhook_url: str | None = None
     clips_count: int
     owner: CollectionOwnerSummary
     clips: list[CollectionClipItemResponse]
