@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # Discord Bot Integration (Service-to-Service)
     bot_api_key: SecretStr = SecretStr("")
 
+    # Discord Global Clips Webhook
+    discord_clips_webhook_url: str = ""
+
     # Cloudflare R2 (S3 Compatible Storage)
     r2_account_id: str
     r2_endpoint_url: str | None = None

@@ -1,5 +1,6 @@
 """Pydantic v2 schemas for clip upload, detail, listing, and editing."""
 
+import re
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -7,6 +8,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.user import enrich_user_payload
+
+_RESOLUTION_DIMENSIONS_PATTERN = re.compile(r"^\s*(\d{2,5})\s*[xX\u00d7]\s*(\d{2,5})\s*\Z")
 
 ClipPrivacy = Literal["public", "friends", "unlisted"]
 ClipStatus = Literal["pending_upload", "ready", "failed"]
@@ -170,6 +173,8 @@ class ClipDetailResponse(BaseModel):
     file_size_bytes: int | None = None
     duration_seconds: float
     mime_type: str
+    video_width: int | None = None
+    video_height: int | None = None
     technical_metadata: TechnicalMetadataSchema | None = None
     views_count: int
     likes_count: int
@@ -196,6 +201,43 @@ def resolve_owner_clip_metadata(
     if current_user_id is None or current_user_id != clip_user_id:
         return None, None
     return file_size_bytes, TechnicalMetadataSchema.model_validate(technical_metadata or {})
+
+
+def _parse_positive_int(value: Any) -> int | None:
+    """Parse a strictly positive integer, rejecting booleans and invalid values."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        parsed = int(value.strip())
+        return parsed if parsed > 0 else None
+    return None
+
+
+def extract_video_dimensions(
+    technical_metadata: dict[str, Any] | None,
+) -> tuple[int | None, int | None]:
+    """Extract public video width/height from technical_metadata for OpenGraph tags."""
+    if not isinstance(technical_metadata, dict) or not technical_metadata:
+        return None, None
+
+    width = _parse_positive_int(technical_metadata.get("width"))
+    height = _parse_positive_int(technical_metadata.get("height"))
+    if width is not None and height is not None:
+        return width, height
+
+    for key in ("resolution", "resolution_label"):
+        raw_res = technical_metadata.get(key)
+        if not isinstance(raw_res, str):
+            continue
+        match = _RESOLUTION_DIMENSIONS_PATTERN.fullmatch(raw_res)
+        if match:
+            parsed_w, parsed_h = int(match.group(1)), int(match.group(2))
+            if parsed_w > 0 and parsed_h > 0:
+                return parsed_w, parsed_h
+
+    return width, height
 
 
 class ClipLikeResponse(BaseModel):

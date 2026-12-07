@@ -166,3 +166,14 @@ O aplicativo nativo `clipai-desktop` autentica-se via fluxo *out-of-browser* usa
    - `POST /api/v1/auth/desktop/exchange` consome o código em uma única instrução SQL atômica (`UPDATE desktop_auth_codes SET used_at = now() WHERE code_hash = :hash AND used_at IS NULL AND expires_at > now() RETURNING ...`), garantindo que requisições concorrentes ou replays não possam reutilizar o mesmo código.
 4. **Rotação, Detecção de Reuso e Revogação Global:**
    - Os Refresh Tokens emitidos na troca são registrados na mesma tabela `refresh_tokens` (`remember_me = true`), herdando automaticamente a rotação com `family_id`, a detecção de reuso (revogando toda a família ao detectar token já rotacionado) e a revogação global ao redefinir a senha (`POST /api/v1/auth/reset-password`).
+
+---
+
+## 9. Segurança do Webhook Global do Discord (`DISCORD_CLIPS_WEBHOOK_URL`)
+
+1. **Configuração Exclusiva via Ambiente (Sem Exposição em Banco/API):**
+   - A URL de webhook (`DISCORD_CLIPS_WEBHOOK_URL`) é configurada exclusivamente via variável de ambiente no servidor (`app/core/config.py`), nunca armazenada no PostgreSQL e nunca retornada em respostas da API.
+   - Em logs de falha do `DiscordWebhookService`, o segredo do caminho do webhook é mascarado (`https://discord.com/api/webhooks/{id}/***`).
+2. **Execução Não-Bloqueante e Privacidade de Clipes:**
+   - Disparos automáticos rodam em `BackgroundTasks` via `httpx.AsyncClient` com timeout de **5 segundos** e captura silenciosa de exceções de rede/status HTTP, evitando travamentos ou falhas no fluxo de upload.
+   - Somente clipes confirmados com `privacy = 'public'` disparam notificações (nunca `friends` ou `unlisted`).

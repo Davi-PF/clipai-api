@@ -814,6 +814,7 @@ Valida os metadados do vídeo e da thumbnail, cria o registro `pending_upload` n
 
 ### 7.2. `POST /api/v1/clips/{clip_id}/confirm-upload` (alias: `/confirm`)
 Confirma que o upload direto ao Cloudflare R2 foi concluído, executa `HeadObject` no R2 e altera o `status` do clipe de `pending_upload` para `ready`.
+- **Notificação Automática via Discord Webhook Global:** Quando o clipe confirmado possui `privacy = "public"` e a variável de ambiente `DISCORD_CLIPS_WEBHOOK_URL` está configurada no servidor, agenda via `BackgroundTasks` um disparo assíncrono (timeout 5s, falhas silenciadas em log) enviando **apenas** `content` (e `username: "CLIPAÍ"`), sem `embeds`, no formato `🎬 **{author_name}** publicou um novo clipe[ de **{game_name}**]: {FRONTEND_URL}/c/{slug}`, permitindo que o Discord faça o unfurl nativo de `og:video` em `/c/{slug}`. Clipes `friends` e `unlisted` não disparam webhook.
 - **Auth:** Bearer JWT obrigatório (apenas o autor do clipe)
 - **Request Body:** Nenhum
 - **Response `200 OK`:** Objeto `ClipDetailResponse` (ver `GET /api/v1/clips/{slug}`).
@@ -943,6 +944,8 @@ Retorna os detalhes completos de um clipe (`status = 'ready'`), respeitando sua 
   "file_size_bytes": 48234496,
   "duration_seconds": 34.5,
   "mime_type": "video/mp4",
+  "video_width": 1920,
+  "video_height": 1080,
   "technical_metadata": {
     "codec": "h264",
     "container": "mp4",
@@ -976,7 +979,7 @@ Retorna os detalhes completos de um clipe (`status = 'ready'`), respeitando sua 
   "updated_at": "2026-11-21T22:06:10Z"
 }
 ```
-> **Restrição de Privacidade de Metadados Técnicos:** Os campos `file_size_bytes` e `technical_metadata` são retornados **apenas para o proprietário do clipe** (usuário autenticado cujo `id` seja igual ao `user_id` do clipe). Para terceiros autenticados e visitantes anônimos, ambos os campos são retornados como `null` (mantendo `duration_seconds` disponível para o player).
+> **Restrição de Privacidade de Metadados Técnicos vs. Dimensões OpenGraph:** Os campos `file_size_bytes` e `technical_metadata` continuam retornados **apenas para o proprietário do clipe** (`null` para terceiros autenticados e visitantes anônimos). Já `video_width` e `video_height` (`integer | null`, extraídos de `technical_metadata`) são expostos publicamente em `ClipDetailResponse` para que o `clipai-web` gere as tags OpenGraph (`og:video:width`, `og:video:height`) na proporção correta (horizontal ou vertical), mantendo `duration_seconds` também público.
 
 ---
 

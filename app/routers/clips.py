@@ -2,12 +2,17 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.core.dependencies import get_current_user, get_optional_user, get_verified_user
+from app.core.dependencies import (
+    get_current_user,
+    get_discord_webhook_service,
+    get_optional_user,
+    get_verified_user,
+)
 from app.core.rate_limit import (
     check_clip_telemetry_rate_limit,
     check_clip_view_rate_limit,
@@ -30,6 +35,7 @@ from app.schemas.common import PaginatedResponse
 from app.schemas.report import ClipReportCreateRequest, ClipReportCreateResponse
 from app.schemas.telemetry import ClipTelemetryRequest, ClipTelemetryResponse
 from app.services.clip_service import ClipService
+from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.report_service import ReportService
 from app.services.storage_service import StorageService
 from app.services.telemetry_service import TelemetryService
@@ -46,9 +52,15 @@ def get_clip_service(
     session: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
     storage_service: StorageService = Depends(get_storage_service),
+    webhook_service: DiscordWebhookService = Depends(get_discord_webhook_service),
 ) -> ClipService:
     """Provide ClipService dependency."""
-    return ClipService(session=session, settings=settings, storage_service=storage_service)
+    return ClipService(
+        session=session,
+        settings=settings,
+        storage_service=storage_service,
+        webhook_service=webhook_service,
+    )
 
 
 def get_telemetry_service(
@@ -93,11 +105,16 @@ async def request_upload_url(
 )
 async def confirm_clip_upload(
     clip_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_verified_user),
     clip_service: ClipService = Depends(get_clip_service),
 ) -> ClipDetailResponse:
     """Confirm R2 object upload and transition clip status to ready."""
-    return await clip_service.confirm_upload(clip_id, current_user)
+    return await clip_service.confirm_upload(
+        clip_id,
+        current_user,
+        background_tasks=background_tasks,
+    )
 
 
 @router.post(
@@ -107,11 +124,16 @@ async def confirm_clip_upload(
 )
 async def confirm_clip_upload_alias(
     clip_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_verified_user),
     clip_service: ClipService = Depends(get_clip_service),
 ) -> ClipDetailResponse:
     """Alias route for POST /api/v1/clips/{clip_id}/confirm-upload."""
-    return await clip_service.confirm_upload(clip_id, current_user)
+    return await clip_service.confirm_upload(
+        clip_id,
+        current_user,
+        background_tasks=background_tasks,
+    )
 
 
 @router.post(

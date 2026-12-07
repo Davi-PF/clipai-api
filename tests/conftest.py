@@ -21,6 +21,7 @@ def _bootstrap_test_environment() -> None:
         "DISCORD_CLIENT_ID": "test_discord_client_id",
         "DISCORD_CLIENT_SECRET": "test_discord_client_secret",
         "DISCORD_REDIRECT_URI": "http://localhost:3000/auth/discord/callback",
+        "DISCORD_CLIPS_WEBHOOK_URL": "",
         "R2_ACCOUNT_ID": "test_account",
         "R2_ACCESS_KEY_ID": secrets.token_hex(16),
         "R2_SECRET_ACCESS_KEY": secrets.token_hex(32),
