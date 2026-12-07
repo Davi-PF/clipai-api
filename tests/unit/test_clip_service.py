@@ -406,3 +406,38 @@ async def test_technical_metadata_and_file_size_restricted_to_owner(
     assert anon_list.items[0].file_size_bytes is None
     assert anon_list.items[0].technical_metadata is None
     assert anon_list.items[0].duration_seconds == 30.0
+
+
+async def test_get_random_clip_returns_detail_and_raises_404_when_empty(
+    test_settings: Settings,
+) -> None:
+    """Verify ClipService.get_random_clip forwards filters and handles empty results."""
+    service, _session, _storage = _build_service(test_settings)
+    owner = _make_user()
+    clip = _make_clip(owner, status="ready", privacy="public")
+    excluded_id = uuid4()
+
+    service._clip_repo = AsyncMock()
+    service._clip_repo.get_random_public_clip.return_value = clip
+    service._clip_repo.get_user_interaction_clip_ids.return_value = (set(), set())
+
+    detail = await service.get_random_clip(
+        game="cs2",
+        exclude_id=excluded_id,
+        current_user=None,
+    )
+    service._clip_repo.get_random_public_clip.assert_awaited_once_with(
+        game="cs2",
+        exclude_id=excluded_id,
+    )
+    assert detail.id == clip.id
+    assert detail.slug == clip.slug
+    assert detail.file_size_bytes is None
+    assert detail.technical_metadata is None
+
+    service._clip_repo.get_random_public_clip.return_value = None
+    with pytest.raises(AppError) as empty_exc:
+        await service.get_random_clip(game="valorant")
+    assert empty_exc.value.status_code == 404
+    assert empty_exc.value.code == "RESOURCE_NOT_FOUND"
+    assert "clipe público" in empty_exc.value.message.lower()

@@ -137,6 +137,33 @@ class _FakeClipRepo:
             return await self.get_by_slug(identifier)
         return await self.get_by_id(clip_id)
 
+    async def get_random_public_clip(
+        self,
+        *,
+        game: str | None = None,
+        exclude_id: UUID | None = None,
+    ) -> Clip | None:
+        candidates = [
+            c for c in self._store.clips.values() if c.status == "ready" and c.privacy == "public"
+        ]
+        if game and game.strip():
+            cleaned = game.strip()
+            try:
+                parsed_game_id = UUID(cleaned)
+            except ValueError:
+                lowered = cleaned.lower()
+                candidates = [
+                    c
+                    for c in candidates
+                    if c.game is not None
+                    and (c.game.slug.lower() == lowered or lowered in c.game.name.lower())
+                ]
+            else:
+                candidates = [c for c in candidates if c.game_id == parsed_game_id]
+        if exclude_id is not None:
+            candidates = [c for c in candidates if c.id != exclude_id]
+        return candidates[0] if candidates else None
+
     async def count_pending_by_user(self, user_id: UUID) -> int:
         return sum(
             1
@@ -1104,3 +1131,183 @@ async def test_technical_metadata_and_file_size_restricted_to_clip_owner(
         assert anon_item["file_size_bytes"] is None
         assert anon_item["technical_metadata"] is None
         assert anon_item["duration_seconds"] == 32.5
+
+
+def _seed_test_clip(
+    store: _InMemoryClipStore,
+    *,
+    owner: User,
+    game: Game,
+    slug: str,
+    title: str,
+    status_val: str = "ready",
+    privacy: str = "public",
+    likes: int = 0,
+    views: int = 0,
+    created_at: datetime | None = None,
+) -> Clip:
+    ts = created_at or datetime.now(UTC)
+    clip_id = uuid4()
+    clip = Clip(
+        id=clip_id,
+        slug=slug,
+        user_id=owner.id,
+        game_id=game.id,
+        title=title,
+        description=None,
+        status=status_val,
+        privacy=privacy,
+        video_object_key=f"clips/{owner.id}/{clip_id}/video.mp4",
+        thumbnail_object_key=None,
+        file_size_bytes=5_000_000,
+        duration_seconds=Decimal("20.00"),
+        mime_type="video/mp4",
+        technical_metadata={},
+        views_count=views,
+        likes_count=likes,
+        favorites_count=0,
+        author=owner,
+        game=game,
+        tags=[],
+        created_at=ts,
+        updated_at=ts,
+    )
+    store.clips[clip_id] = clip
+    return clip
+
+
+async def test_random_clip_endpoint_filters_and_empty_state(
+    clips_test_env: dict[str, Any],
+) -> None:
+    """Verify GET /api/v1/clips/random with game, exclude_id, and 404 when empty."""
+    app = clips_test_env["app"]
+    store: _InMemoryClipStore = clips_test_env["store"]
+    owner: User = clips_test_env["owner"]
+    cs2: Game = clips_test_env["cs2"]
+    valorant: Game = clips_test_env["valorant"]
+
+    # Non-public or non-ready clips must never be returned by /clips/random
+    _seed_test_clip(
+        store,
+        owner=owner,
+        game=cs2,
+        slug="pending-clip",
+        title="Pendente",
+        status_val="pending_upload",
+        privacy="public",
+    )
+    _seed_test_clip(
+        store,
+        owner=owner,
+        game=cs2,
+        slug="friends-clip",
+        title="Amigos",
+        privacy="friends",
+    )
+    _seed_test_clip(
+        store,
+        owner=owner,
+        game=cs2,
+        slug="unlisted-clip",
+        title="Nao Listado",
+        privacy="unlisted",
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        empty_resp = await client.get("/api/v1/clips/random")
+        assert empty_resp.status_code == status.HTTP_404_NOT_FOUND
+        assert empty_resp.json()["error"]["code"] == "RESOURCE_NOT_FOUND"
+
+        cs2_one = _seed_test_clip(store, owner=owner, game=cs2, slug="cs2-one", title="CS2 Um")
+        cs2_two = _seed_test_clip(store, owner=owner, game=cs2, slug="cs2-two", title="CS2 Dois")
+        val_one = _seed_test_clip(
+            store, owner=owner, game=valorant, slug="val-one", title="Valorant Um"
+        )
+
+        any_resp = await client.get("/api/v1/clips/random")
+        assert any_resp.status_code == status.HTTP_200_OK
+        assert any_resp.json()["privacy"] == "public"
+        assert any_resp.json()["technical_metadata"] is None
+        assert any_resp.json()["file_size_bytes"] is None
+
+        val_resp = await client.get("/api/v1/clips/random", params={"game": "Valorant"})
+        assert val_resp.status_code == status.HTTP_200_OK
+        assert val_resp.json()["id"] == str(val_one.id)
+
+        excluded_resp = await client.get(
+            "/api/v1/clips/random",
+            params={"game": "cs2", "exclude_id": str(cs2_one.id)},
+        )
+        assert excluded_resp.status_code == status.HTTP_200_OK
+        assert excluded_resp.json()["id"] == str(cs2_two.id)
+
+        no_more_val = await client.get(
+            "/api/v1/clips/random",
+            params={"game": "valorant", "exclude_id": str(val_one.id)},
+        )
+        assert no_more_val.status_code == status.HTTP_404_NOT_FOUND
+
+        bad_uuid = await client.get("/api/v1/clips/random", params={"exclude_id": "invalid"})
+        assert bad_uuid.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_list_clips_popular_with_period_7d_filters_old_clips(
+    clips_test_env: dict[str, Any],
+) -> None:
+    """Verify GET /api/v1/clips?sort=popular&period=7d returns only clips created in last 7 days."""
+    app = clips_test_env["app"]
+    store: _InMemoryClipStore = clips_test_env["store"]
+    owner: User = clips_test_env["owner"]
+    cs2: Game = clips_test_env["cs2"]
+    now = datetime.now(UTC)
+
+    _seed_test_clip(
+        store,
+        owner=owner,
+        game=cs2,
+        slug="old-viral",
+        title="Viral Antigo",
+        likes=50,
+        views=500,
+        created_at=now - timedelta(days=15),
+    )
+    _seed_test_clip(
+        store,
+        owner=owner,
+        game=cs2,
+        slug="week-top",
+        title="Top da Semana",
+        likes=10,
+        views=40,
+        created_at=now - timedelta(days=2),
+    )
+    _seed_test_clip(
+        store,
+        owner=owner,
+        game=cs2,
+        slug="week-second",
+        title="Segundo da Semana",
+        likes=2,
+        views=10,
+        created_at=now - timedelta(days=1),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://testserver"
+    ) as client:
+        all_resp = await client.get("/api/v1/clips", params={"sort": "popular", "period": "all"})
+        assert all_resp.status_code == status.HTTP_200_OK
+        assert [item["slug"] for item in all_resp.json()["items"]] == [
+            "old-viral",
+            "week-top",
+            "week-second",
+        ]
+
+        week_resp = await client.get("/api/v1/clips", params={"sort": "popular", "period": "7d"})
+        assert week_resp.status_code == status.HTTP_200_OK
+        assert [item["slug"] for item in week_resp.json()["items"]] == [
+            "week-top",
+            "week-second",
+        ]
