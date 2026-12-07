@@ -4,7 +4,7 @@ import secrets
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from fastapi import status
+from fastapi import BackgroundTasks, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import UserScopedTTLCache, analytics_cache
@@ -29,10 +29,13 @@ from app.schemas.clip import (
     PresignedUploadTarget,
     UploadUrlRequest,
     UploadUrlResponse,
+    extract_video_dimensions,
     resolve_owner_clip_metadata,
 )
 from app.schemas.common import PaginatedResponse
 from app.schemas.game import GameResponse, TagListResponse, TagResponse
+from app.schemas.user import resolve_display_name
+from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.storage_service import StorageService
 
 _ALLOWED_VIDEO_MIMES = frozenset({"video/mp4", "video/webm"})
@@ -50,11 +53,13 @@ class ClipService:
         storage_service: StorageService,
         *,
         cache: UserScopedTTLCache | None = None,
+        webhook_service: DiscordWebhookService | None = None,
     ) -> None:
         self._session = session
         self._settings = settings
         self._storage = storage_service
         self._cache = cache or analytics_cache
+        self._webhook_service = webhook_service or DiscordWebhookService(settings=settings)
         self._game_repo = GameRepository(session)
         self._tag_repo = TagRepository(session)
         self._clip_repo = ClipRepository(session)
@@ -157,7 +162,13 @@ class ClipService:
             thumbnail_upload=thumb_target,
         )
 
-    async def confirm_upload(self, clip_id: UUID, current_user: User) -> ClipDetailResponse:
+    async def confirm_upload(
+        self,
+        clip_id: UUID,
+        current_user: User,
+        *,
+        background_tasks: BackgroundTasks | None = None,
+    ) -> ClipDetailResponse:
         """Verify uploaded objects exist in R2 via HeadObject and mark clip as ready."""
         clip = await self._get_owned_clip(clip_id, current_user)
         if clip.status != "pending_upload":
@@ -205,7 +216,20 @@ class ClipService:
         await self._session.commit()
         self._cache.invalidate_user(current_user.id)
         refreshed = await self._clip_repo.get_by_id(clip.id)
-        return self._to_detail_response(refreshed or clip, current_user=current_user)
+        confirmed_clip = refreshed or clip
+        if (
+            background_tasks is not None
+            and confirmed_clip.privacy == "public"
+            and current_user.discord_webhook_url
+        ):
+            background_tasks.add_task(
+                self._webhook_service.dispatch_clip_notification,
+                webhook_url=current_user.discord_webhook_url,
+                author_name=resolve_display_name(current_user),
+                slug=confirmed_clip.slug,
+                game_name=confirmed_clip.game.name if confirmed_clip.game else None,
+            )
+        return self._to_detail_response(confirmed_clip, current_user=current_user)
 
     async def cancel_upload(self, clip_id: UUID, current_user: User) -> None:
         """Cancel an unconfirmed upload, deleting the DB row and any R2 objects."""
@@ -680,6 +704,7 @@ class ClipService:
         is_liked: bool = False,
         is_favorited: bool = False,
     ) -> ClipDetailResponse:
+        video_width, video_height = extract_video_dimensions(clip.technical_metadata)
         file_size_bytes, technical_metadata = resolve_owner_clip_metadata(
             clip_user_id=clip.user_id,
             file_size_bytes=clip.file_size_bytes,
@@ -702,6 +727,8 @@ class ClipService:
             file_size_bytes=file_size_bytes,
             duration_seconds=float(clip.duration_seconds),
             mime_type=clip.mime_type,
+            video_width=video_width,
+            video_height=video_height,
             technical_metadata=technical_metadata,
             views_count=clip.views_count,
             likes_count=clip.likes_count,
