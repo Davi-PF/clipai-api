@@ -16,7 +16,6 @@ from pydantic import (
 
 from app.core.config import get_settings
 from app.core.privacy import CollectionsVisibility
-from app.core.validators import validate_discord_webhook_url
 
 AvatarSource = Literal["custom", "discord", "none"]
 FriendshipStatus = Literal["self", "none", "pending_sent", "pending_received", "accepted"]
@@ -88,7 +87,6 @@ def enrich_user_payload(data: Any) -> dict[str, Any]:
             "discord_username": getattr(data, "discord_username", None),
             "discord_avatar_url": getattr(data, "discord_avatar_url", None),
             "discord_linked_at": getattr(data, "discord_linked_at", None),
-            "discord_webhook_url": getattr(data, "discord_webhook_url", None),
             "is_email_verified": getattr(data, "is_email_verified", False),
             "is_2fa_enabled": getattr(data, "is_2fa_enabled", False),
             "is_admin": getattr(data, "is_admin", False),
@@ -196,7 +194,6 @@ class UserMeResponse(BaseModel):
     discord_username: str | None = None
     discord_avatar_url: str | None = None
     discord_linked_at: datetime | None = None
-    discord_webhook_url: str | None = None
     is_email_verified: bool
     is_2fa_enabled: bool = False
     is_admin: bool = False
@@ -216,7 +213,6 @@ class UserUpdateRequest(BaseModel):
     bio: str | None = Field(default=None, max_length=240)
     avatar_source: AvatarSource | None = None
     collections_visibility: CollectionsVisibility | None = None
-    discord_webhook_url: str | None = None
 
     @field_validator("display_name")
     @classmethod
@@ -241,31 +237,6 @@ class UserUpdateRequest(BaseModel):
             msg = "A biografia deve ter no máximo 240 caracteres."
             raise ValueError(msg)
         return cleaned or None
-
-    @field_validator("discord_webhook_url")
-    @classmethod
-    def validate_webhook_url(cls, value: str | None) -> str | None:
-        """Validate official Discord webhook URL or normalize blank string to None."""
-        return validate_discord_webhook_url(value)
-
-
-class WebhookTestRequest(BaseModel):
-    """Payload for POST /api/v1/users/me/webhook/test."""
-
-    webhook_url: str | None = None
-
-    @field_validator("webhook_url")
-    @classmethod
-    def validate_webhook_url(cls, value: str | None) -> str | None:
-        """Validate official Discord webhook URL or normalize blank string to None."""
-        return validate_discord_webhook_url(value)
-
-
-class WebhookTestResponse(BaseModel):
-    """Response for POST /api/v1/users/me/webhook/test."""
-
-    ok: bool = True
-    message: str
 
 
 class AvatarUploadUrlRequest(BaseModel):

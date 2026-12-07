@@ -2,17 +2,12 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
-from app.core.dependencies import (
-    get_current_user,
-    get_discord_webhook_service,
-    get_optional_user,
-    get_verified_user,
-)
+from app.core.dependencies import get_current_user, get_optional_user, get_verified_user
 from app.models.user import User
 from app.routers.clips import get_storage_service
 from app.schemas.collection import (
@@ -25,7 +20,6 @@ from app.schemas.collection import (
 )
 from app.schemas.common import PaginatedResponse
 from app.services.collection_service import CollectionService
-from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.storage_service import StorageService
 
 router = APIRouter(prefix="/collections", tags=["Collections"])
@@ -35,15 +29,9 @@ def get_collection_service(
     session: AsyncSession = Depends(get_db),
     storage_service: StorageService = Depends(get_storage_service),
     settings: Settings = Depends(get_settings),
-    webhook_service: DiscordWebhookService = Depends(get_discord_webhook_service),
 ) -> CollectionService:
     """Provide CollectionService dependency."""
-    return CollectionService(
-        session=session,
-        storage_service=storage_service,
-        settings=settings,
-        webhook_service=webhook_service,
-    )
+    return CollectionService(session=session, storage_service=storage_service, settings=settings)
 
 
 @router.get(
@@ -145,17 +133,11 @@ async def delete_collection(
 async def add_clip_to_collection(
     collection_id: UUID,
     payload: CollectionAddClipRequest,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     collection_service: CollectionService = Depends(get_collection_service),
 ) -> CollectionAddClipResponse:
     """Add clip to collection (owner only)."""
-    return await collection_service.add_clip_to_collection(
-        collection_id,
-        payload,
-        current_user,
-        background_tasks=background_tasks,
-    )
+    return await collection_service.add_clip_to_collection(collection_id, payload, current_user)
 
 
 @router.delete(

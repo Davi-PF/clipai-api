@@ -3,7 +3,7 @@
 from math import ceil
 from uuid import UUID
 
-from fastapi import BackgroundTasks, status
+from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -14,7 +14,6 @@ from app.core.privacy import (
     ensure_collection_viewable,
     resolve_effective_visibility,
 )
-from app.models.clip import Clip
 from app.models.collection import Collection, CollectionClip
 from app.models.user import User
 from app.repositories.clip_repository import ClipRepository
@@ -33,8 +32,6 @@ from app.schemas.collection import (
     CollectionUpdateRequest,
 )
 from app.schemas.common import PaginatedResponse
-from app.schemas.user import resolve_display_name
-from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.storage_service import StorageService
 
 
@@ -46,12 +43,10 @@ class CollectionService:
         session: AsyncSession,
         storage_service: StorageService,
         settings: Settings | None = None,
-        webhook_service: DiscordWebhookService | None = None,
     ) -> None:
         self._session = session
         self._storage = storage_service
         self._settings = settings or get_settings()
-        self._webhook_service = webhook_service or DiscordWebhookService(settings=self._settings)
         self._collection_repo = CollectionRepository(session)
         self._clip_repo = ClipRepository(session)
         self._user_repo = UserRepository(session)
@@ -93,7 +88,6 @@ class CollectionService:
                 coll,
                 clips_count=metadata.get(coll.id, (0, []))[0],
                 preview_keys=metadata.get(coll.id, (0, []))[1],
-                current_user_id=current_user_id,
             )
             for coll in collections
         ]
@@ -146,7 +140,6 @@ class CollectionService:
                 coll,
                 clips_count=metadata.get(coll.id, (0, []))[0],
                 preview_keys=metadata.get(coll.id, (0, []))[1],
-                current_user_id=current_user_id,
             )
             for coll in collections
         ]
@@ -174,16 +167,10 @@ class CollectionService:
             privacy=payload.privacy,
             accent_color=payload.accent_color,
             show_on_profile=payload.show_on_profile,
-            discord_webhook_url=payload.discord_webhook_url,
         )
         await self._session.commit()
         loaded = await self._collection_repo.get_by_id(collection.id)
-        return self._to_summary_response(
-            loaded or collection,
-            clips_count=0,
-            preview_keys=[],
-            current_user_id=current_user.id,
-        )
+        return self._to_summary_response(loaded or collection, clips_count=0, preview_keys=[])
 
     async def get_collection_detail(
         self,
@@ -239,7 +226,6 @@ class CollectionService:
             collection.owner.collections_visibility if collection.owner is not None else "public"
         )
         total_pages = ceil(total / page_size) if total > 0 else 0
-        is_owner = current_user is not None and current_user.id == collection.user_id
         return CollectionDetailResponse(
             id=collection.id,
             title=collection.title,
@@ -249,7 +235,6 @@ class CollectionService:
             effective_privacy=resolve_effective_visibility(owner_visibility, collection.privacy),
             show_on_profile=bool(collection.show_on_profile),
             accent_color=collection.accent_color,
-            discord_webhook_url=collection.discord_webhook_url if is_owner else None,
             clips_count=total,
             owner=CollectionOwnerSummary.model_validate(collection.owner),
             clips=clip_items,
@@ -280,8 +265,6 @@ class CollectionService:
             collection.show_on_profile = payload.show_on_profile
         if "accent_color" in fields_set:
             collection.accent_color = payload.accent_color
-        if "discord_webhook_url" in fields_set:
-            collection.discord_webhook_url = payload.discord_webhook_url
 
         await self._session.commit()
         refreshed = await self._collection_repo.get_by_id(collection.id)
@@ -294,7 +277,6 @@ class CollectionService:
             refreshed or collection,
             clips_count=clips_count,
             preview_keys=preview_keys,
-            current_user_id=current_user.id,
         )
 
     async def delete_collection(self, collection_id: UUID, current_user: User) -> None:
@@ -308,15 +290,10 @@ class CollectionService:
         collection_id: UUID,
         payload: CollectionAddClipRequest,
         current_user: User,
-        *,
-        background_tasks: BackgroundTasks | None = None,
     ) -> CollectionAddClipResponse:
         """Idempotently add a ready clip to an owned collection."""
         collection = await self._get_owned_collection(collection_id, current_user)
-        clip = await self._clip_repo.get_by_id(
-            payload.clip_id,
-            load_relations=bool(collection.discord_webhook_url),
-        )
+        clip = await self._clip_repo.get_by_id(payload.clip_id, load_relations=False)
         if clip is None:
             raise AppError(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -354,12 +331,6 @@ class CollectionService:
             position=position,
         )
         await self._session.commit()
-        self._schedule_clip_webhook(
-            background_tasks=background_tasks,
-            collection=collection,
-            clip=clip,
-            current_user=current_user,
-        )
         return CollectionAddClipResponse.model_validate(link)
 
     async def remove_clip_from_collection(
@@ -432,43 +403,16 @@ class CollectionService:
             ),
         )
 
-    def _schedule_clip_webhook(
-        self,
-        *,
-        background_tasks: BackgroundTasks | None,
-        collection: Collection,
-        clip: Clip,
-        current_user: User,
-    ) -> None:
-        if (
-            background_tasks is None
-            or not collection.discord_webhook_url
-            or clip.status != "ready"
-            or clip.privacy != "public"
-        ):
-            return
-        author_source = clip.author if clip.author is not None else current_user
-        background_tasks.add_task(
-            self._webhook_service.dispatch_clip_notification,
-            webhook_url=collection.discord_webhook_url,
-            author_name=resolve_display_name(author_source),
-            slug=clip.slug,
-            game_name=clip.game.name if clip.game else None,
-            collection_title=collection.title,
-        )
-
     def _to_summary_response(
         self,
         collection: Collection,
         *,
         clips_count: int,
         preview_keys: list[str],
-        current_user_id: UUID | None = None,
     ) -> CollectionSummaryResponse:
         owner_visibility = (
             collection.owner.collections_visibility if collection.owner is not None else "public"
         )
-        is_owner = current_user_id is not None and current_user_id == collection.user_id
         preview_urls = [self._storage.build_public_url(key) for key in preview_keys]
         return CollectionSummaryResponse(
             id=collection.id,
@@ -479,7 +423,6 @@ class CollectionService:
             effective_privacy=resolve_effective_visibility(owner_visibility, collection.privacy),
             show_on_profile=bool(collection.show_on_profile),
             accent_color=collection.accent_color,
-            discord_webhook_url=collection.discord_webhook_url if is_owner else None,
             clips_count=clips_count,
             cover_thumbnail_url=preview_urls[0] if preview_urls else None,
             preview_thumbnails=preview_urls,

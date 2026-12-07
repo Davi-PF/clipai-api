@@ -220,11 +220,10 @@ class ClipService:
         if (
             background_tasks is not None
             and confirmed_clip.privacy == "public"
-            and current_user.discord_webhook_url
+            and self._webhook_service.is_configured
         ):
             background_tasks.add_task(
                 self._webhook_service.dispatch_clip_notification,
-                webhook_url=current_user.discord_webhook_url,
                 author_name=resolve_display_name(current_user),
                 slug=confirmed_clip.slug,
                 game_name=confirmed_clip.game.name if confirmed_clip.game else None,
