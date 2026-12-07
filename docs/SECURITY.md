@@ -110,6 +110,7 @@ Implementado na camada de entrada por IP (e por `user_id` em rotas autenticadas)
 | `POST /api/v1/auth/resend-verification` | `3 req / 15 minutos` | Endereço IP + E-mail | Evitar abuso de envio de e-mails |
 | `POST /api/v1/clips/upload-url` | `10 req / hora` | `user_id` | Evitar geração abusiva de URLs pré-assinadas |
 | `POST /api/v1/clips/{clip_id}/views` | `1 req / 10 minutos` | `(user_id ou IP) + clip_id` | Evitar inflação artificial do contador de views |
+| `POST /api/v1/users/me/webhook/test` | `5 req / minuto` | `user_id` | Evitar spam e abuso no endpoint de teste de webhook do Discord |
 
 ---
 
@@ -166,3 +167,16 @@ O aplicativo nativo `clipai-desktop` autentica-se via fluxo *out-of-browser* usa
    - `POST /api/v1/auth/desktop/exchange` consome o código em uma única instrução SQL atômica (`UPDATE desktop_auth_codes SET used_at = now() WHERE code_hash = :hash AND used_at IS NULL AND expires_at > now() RETURNING ...`), garantindo que requisições concorrentes ou replays não possam reutilizar o mesmo código.
 4. **Rotação, Detecção de Reuso e Revogação Global:**
    - Os Refresh Tokens emitidos na troca são registrados na mesma tabela `refresh_tokens` (`remember_me = true`), herdando automaticamente a rotação com `family_id`, a detecção de reuso (revogando toda a família ao detectar token já rotacionado) e a revogação global ao redefinir a senha (`POST /api/v1/auth/reset-password`).
+
+---
+
+## 9. Segurança de Webhooks do Discord (Anti-SSRF e Proteção de Token)
+
+1. **Allowlist Estrita Anti-SSRF (`app/core/validators.py`):**
+   - Tanto na entrada Pydantic (`PATCH /api/v1/users/me`, `POST /api/v1/users/me/webhook/test`, `POST/PATCH /api/v1/collections`) quanto em defesa em profundidade imediatamente antes do disparo `httpx.AsyncClient`, a URL deve satisfazer estritamente `^https://(discord\.com|discordapp\.com)/api/webhooks/\d+/[A-Za-z0-9_-]+\Z` (máximo 512 caracteres), bloqueando esquemas HTTP, domínios arbitrários, IPs privados/loopback/metadata (`127.0.0.1`, `169.254.169.254`) e query strings/fragmentos.
+2. **Isolamento do Token Secreto por Dono e Mascaramento em Logs:**
+   - A `discord_webhook_url` contém a credencial de postagem do canal. Por isso, é exposta **exclusivamente** ao próprio dono (`GET /api/v1/auth/me`, `GET /api/v1/users/me` e coleções quando `current_user.id == collection.user_id`), retornando `null` ou sendo omitida em perfis públicos, listagens e buscas.
+   - Logs de falha do `DiscordWebhookService` mascaram o token via `mask_discord_webhook_url` (`https://discord.com/api/webhooks/{id}/***`).
+3. **Execução Não-Bloqueante e Privacidade de Clipes:**
+   - Disparos automáticos rodam em `BackgroundTasks` com timeout de **5 segundos** e captura silenciosa de exceções de rede/status HTTP, evitando travamentos ou falhas no fluxo de upload.
+   - Somente clipes com `status = 'ready'` e `privacy = 'public'` disparam notificações (nunca `friends` ou `unlisted`).
