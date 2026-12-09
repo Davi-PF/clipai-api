@@ -349,9 +349,12 @@ def test_analytics_metrics_curve_drop_off_zero_sessions_and_gap_filling() -> Non
     assert metrics.completion_rate_pct == 25.0
 
     curve = build_retention_curve(sessions)
-    assert curve[0].bucket_pct == 0 and curve[0].retention_pct == 100.0
-    assert curve[2].bucket_pct == 20 and curve[2].retention_pct == 100.0
-    assert curve[3].bucket_pct == 30 and curve[3].retention_pct == 25.0
+    assert curve[0].bucket_pct == 0
+    assert curve[0].retention_pct == 100.0
+    assert curve[2].bucket_pct == 20
+    assert curve[2].retention_pct == 100.0
+    assert curve[3].bucket_pct == 30
+    assert curve[3].retention_pct == 25.0
     assert find_biggest_drop_bucket(curve, total_sessions=4) == 30
 
     # Daily series fills middle gap day with 0
