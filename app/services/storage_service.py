@@ -47,7 +47,7 @@ class StorageService:
             endpoint_url=settings.effective_r2_endpoint_url,
             aws_access_key_id=settings.r2_access_key_id.get_secret_value(),
             aws_secret_access_key=settings.r2_secret_access_key.get_secret_value(),
-            region_name="auto",
+            region_name=settings.r2_region,
             config=Config(signature_version="s3v4"),
         )
 

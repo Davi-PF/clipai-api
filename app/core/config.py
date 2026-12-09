@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     r2_access_key_id: SecretStr
     r2_secret_access_key: SecretStr
     r2_bucket_name: str = "clipai-media"
+    r2_region: str = "auto"
     r2_public_base_url: str = Field(
         validation_alias=AliasChoices("R2_PUBLIC_BASE_URL", "R2_PUBLIC_URL"),
     )
