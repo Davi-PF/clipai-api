@@ -102,7 +102,7 @@ def get_admin_user(
     return current_user
 
 
-async def verify_bot_api_key(
+def verify_bot_api_key(
     x_bot_api_key: str | None = Header(default=None, alias="X-Bot-Api-Key"),
     settings: Settings = Depends(get_settings),
 ) -> None:
