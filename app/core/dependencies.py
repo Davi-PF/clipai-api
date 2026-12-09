@@ -76,7 +76,7 @@ async def get_optional_user(
     return await _resolve_user_from_credentials(credentials, session, settings)
 
 
-async def get_verified_user(
+def get_verified_user(
     current_user: User = Depends(get_current_user),
 ) -> User:
     """Ensure the authenticated user has verified their e-mail address."""
