@@ -15,7 +15,6 @@ router = APIRouter(tags=["Health"])
 
 @router.get(
     "/health",
-    response_model=HealthResponse,
     summary="Verifica saúde da API e conectividade com o banco",
 )
 async def health_check(
