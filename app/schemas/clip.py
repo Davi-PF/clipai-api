@@ -291,3 +291,21 @@ class ClipUpdateRequest(BaseModel):
             msg = "O título do clipe deve ter pelo menos 3 caracteres."
             raise ValueError(msg)
         return cleaned
+
+
+class ClipListParams(BaseModel):
+    """Query parameters for GET /api/v1/clips."""
+
+    q: str | None = Field(default=None, max_length=120)
+    game: str | None = Field(default=None, max_length=120)
+    game_id: UUID | None = None
+    game_slug: str | None = Field(default=None, max_length=120)
+    tag: str | None = Field(default=None, max_length=30)
+    author: str | None = Field(default=None, max_length=30)
+    mine: bool = False
+    favorited: bool = False
+    collection_id: UUID | None = None
+    sort: ClipSortOption = "recent"
+    period: ClipPeriod = "all"
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=50)

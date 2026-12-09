@@ -1,5 +1,6 @@
 """Clips upload, discovery, and CRUD HTTP router (/api/v1/clips)."""
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
@@ -23,8 +24,7 @@ from app.schemas.clip import (
     ClipDetailResponse,
     ClipFavoriteResponse,
     ClipLikeResponse,
-    ClipPeriod,
-    ClipSortOption,
+    ClipListParams,
     ClipSummaryResponse,
     ClipUpdateRequest,
     ClipViewResponse,
@@ -156,37 +156,25 @@ async def cancel_clip_upload(
     summary="Lista e busca clipes prontos respeitando privacidade",
 )
 async def list_clips(
-    q: str | None = Query(default=None, max_length=120),
-    game: str | None = Query(default=None, max_length=120),
-    game_id: UUID | None = Query(default=None),
-    game_slug: str | None = Query(default=None, max_length=120),
-    tag: str | None = Query(default=None, max_length=30),
-    author: str | None = Query(default=None, max_length=30),
-    mine: bool = Query(default=False),
-    favorited: bool = Query(default=False),
-    collection_id: UUID | None = Query(default=None),
-    sort: ClipSortOption = Query(default="recent"),
-    period: ClipPeriod = Query(default="all"),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=50),
+    params: Annotated[ClipListParams, Query()],
     current_user: User | None = Depends(get_optional_user),
     clip_service: ClipService = Depends(get_clip_service),
 ) -> PaginatedResponse[ClipSummaryResponse]:
     """List ready clips with search, filtering, and pagination."""
     return await clip_service.list_clips(
-        q=q,
-        game=game,
-        game_id=game_id,
-        game_slug=game_slug,
-        tag=tag,
-        author=author,
-        mine=mine,
-        favorited=favorited,
-        collection_id=collection_id,
-        sort=sort,
-        period=period,
-        page=page,
-        page_size=page_size,
+        q=params.q,
+        game=params.game,
+        game_id=params.game_id,
+        game_slug=params.game_slug,
+        tag=params.tag,
+        author=params.author,
+        mine=params.mine,
+        favorited=params.favorited,
+        collection_id=params.collection_id,
+        sort=params.sort,
+        period=params.period,
+        page=params.page,
+        page_size=params.page_size,
         current_user=current_user,
     )
 
