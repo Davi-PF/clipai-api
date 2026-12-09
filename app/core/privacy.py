@@ -169,14 +169,16 @@ def allowed_profile_collection_privacies(
 ) -> tuple[str, ...]:
     """Return SQL-filterable collection.privacy values visible on a user's profile showcase."""
     if is_owner:
-        return ("public", "friends", "private")
-
-    normalized_global = (global_visibility or "public").strip().lower()
-    if normalized_global == "private":
-        return ()
-    if is_friend:
-        return ("public", "friends") if normalized_global in ("public", "friends") else ()
-    return ("public",) if normalized_global == "public" else ()
+        allowed: list[str] = ["public", "friends", "private"]
+    else:
+        normalized_global = (global_visibility or "public").strip().lower()
+        if normalized_global == "public":
+            allowed = ["public", "friends"] if is_friend else ["public"]
+        elif is_friend and normalized_global == "friends":
+            allowed = ["public", "friends"]
+        else:
+            allowed = []
+    return tuple(allowed)
 
 
 def ensure_collection_viewable(
