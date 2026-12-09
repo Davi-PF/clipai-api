@@ -14,6 +14,7 @@ Antes de criar, alterar ou refatorar qualquer arquivo de código, migration ou t
 4. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Arquitetura em camadas (`routers`, `services`, `repositories`, `models`, `schemas`, `core`), árvore de diretórios, variáveis de ambiente e pipeline CI/CD.
 5. [`docs/SECURITY.md`](docs/SECURITY.md): Argon2id, JWT + Refresh Token rotativo em cookie `HttpOnly`, CORS, proteção do Cloudflare R2, rate limiting e plano técnico do 2FA TOTP.
 6. [`docs/GIT_WORKFLOW.md`](docs/GIT_WORKFLOW.md): Fluxo de branches (GitHub Flow), nomenclatura de branches, política de commits atômicos e estratégia de Pull Requests.
+7. [`docs/CODE_QUALITY.md`](docs/CODE_QUALITY.md): Guia prático de regras do SonarCloud (`Annotated` em dependências, sem `response_model` redundante, Python 3.12+ PEP 695, constantes/limites de parâmetros/checagem de `None`, higiene de testes e proibição de supressões).
 
 ### Sincronização de Contratos
 - **NUNCA** implemente um endpoint, altere um payload JSON ou modifique uma coluna do banco sem que a mudança esteja refletida em `docs/API_CONTRACT.md` e `docs/DATABASE.md`. O frontend (`clipai-web`) depende diretamente de `docs/API_CONTRACT.md`.
@@ -75,6 +76,8 @@ Todo código produzido deve passar sem avisos pelo **Ruff** e pelo **Quality Gat
    - **Zero Duplicação:** Evite blocos duplicados entre routers ou services; reutilize dependências em `app/core/dependencies.py` e schemas base.
    - **Zero Bugs / Zero Vulnerabilities / Zero Unreviewed Security Hotspots:** Trate exceções explicitamente (nunca use `except Exception: pass`).
    - **Cobertura Mínima:** **>= 80%** de cobertura de linhas e branches em código novo.
+4. **Conformidade com [`docs/CODE_QUALITY.md`](docs/CODE_QUALITY.md):**
+   - Siga obrigatoriamente os padrões "Evitar vs. Preferir" de [`docs/CODE_QUALITY.md`](docs/CODE_QUALITY.md) (`python:S8409`, `python:S8410`, `python:S6796`, `python:S7503`, `python:S1192`, `python:S107`, `pythonbugs:S2259`, `python:S9073`, `python:S5778`) e nunca utilize `# NOSONAR`, `# noqa` ou `# type: ignore` sem justificativa técnica documentada, garantindo o Quality Gate do SonarCloud verde em novos PRs.
 
 ---
 
