@@ -124,14 +124,14 @@ def _make_report(
     )
 
 
-async def test_get_admin_user_guard_and_user_schemas_expose_is_admin() -> None:
+def test_get_admin_user_guard_and_user_schemas_expose_is_admin() -> None:
     """Verify get_admin_user blocks non-admins with 403 and schemas expose is_admin safely."""
     admin = _make_user("admin_user", is_admin=True)
     regular = _make_user("regular_user", is_admin=False)
 
-    assert await get_admin_user(admin) is admin
+    assert get_admin_user(admin) is admin
     with pytest.raises(AppError) as exc_info:
-        await get_admin_user(regular)
+        get_admin_user(regular)
     assert exc_info.value.status_code == 403
     assert exc_info.value.code == "FORBIDDEN"
     assert exc_info.value.message == "Acesso restrito a administradores."

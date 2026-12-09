@@ -89,7 +89,7 @@ def get_verified_user(
     return current_user
 
 
-async def get_admin_user(
+def get_admin_user(
     current_user: User = Depends(get_current_user),
 ) -> User:
     """Ensure the authenticated active user holds administrator privileges."""
