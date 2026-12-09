@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 GEN_RANDOM_UUID_SQL = "gen_random_uuid()"
 CLIPS_ID_FK = "clips.id"
 PUBLIC_READY_CLIPS_WHERE = "status = 'ready' AND privacy = 'public'"
+USERS_ID_FK = "users.id"
 
 
 class Tag(Base):
@@ -146,7 +147,7 @@ class Clip(TimestampMixin, Base):
     slug: Mapped[str] = mapped_column(String(32), nullable=False)
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey(USERS_ID_FK, ondelete="CASCADE"),
         nullable=False,
     )
     game_id: Mapped[UUID | None] = mapped_column(
@@ -218,7 +219,7 @@ class ClipLike(Base):
 
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey(USERS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     clip_id: Mapped[UUID] = mapped_column(
@@ -244,7 +245,7 @@ class ClipFavorite(Base):
 
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey(USERS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     clip_id: Mapped[UUID] = mapped_column(
@@ -281,7 +282,7 @@ class ClipView(Base):
     )
     viewer_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
+        ForeignKey(USERS_ID_FK, ondelete="SET NULL"),
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(
