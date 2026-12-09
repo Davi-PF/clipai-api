@@ -1,7 +1,7 @@
 """Unit tests for Argon2id password hashing, SHA-256 helpers, and PyJWT tokens."""
 
 import hashlib
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import jwt
@@ -11,15 +11,19 @@ import pytest
 from app.core.config import Settings
 from app.core.exceptions import AppError
 from app.core.security import (
+    ADMIN_STEP_UP_PURPOSE,
+    ADMIN_STEP_UP_TTL_SECONDS,
     build_totp_provisioning_uri,
     compute_password_fingerprint,
     create_2fa_challenge_token,
     create_access_token,
+    create_admin_step_up_token,
     create_discord_state_token,
     create_email_verification_token,
     create_jwt_token,
     create_password_reset_token,
     decode_2fa_challenge_token,
+    decode_admin_step_up_token,
     decode_discord_state_token,
     decode_jwt_token,
     decrypt_totp_secret,
@@ -207,3 +211,92 @@ def test_totp_fernet_backup_codes_and_oauth_state_tokens(test_settings: Settings
     with pytest.raises(AppError) as bad_link_exc:
         decode_discord_state_token(bad_link_state, settings=test_settings)
     assert bad_link_exc.value.status_code == 400
+
+
+def test_admin_step_up_jwt_issuance_validation_and_expiration(test_settings: Settings) -> None:
+    """Verify 30s admin step-up JWT claims, user binding, purpose check, and expiration."""
+    admin_id = uuid4()
+    other_admin_id = uuid4()
+    issued_at = datetime.now(UTC)
+
+    token, expires_at = create_admin_step_up_token(admin_id, test_settings, now=issued_at)
+    assert expires_at == issued_at + timedelta(seconds=ADMIN_STEP_UP_TTL_SECONDS)
+
+    payload = decode_admin_step_up_token(
+        token,
+        expected_user_id=admin_id,
+        settings=test_settings,
+    )
+    assert payload["sub"] == str(admin_id)
+    assert payload["purpose"] == ADMIN_STEP_UP_PURPOSE
+    assert payload["exp"] - payload["iat"] == ADMIN_STEP_UP_TTL_SECONDS
+
+    # Step-up token must never be accepted as a regular Bearer access token
+    with pytest.raises(AppError) as wrong_access_exc:
+        decode_jwt_token(token, expected_type="access", settings=test_settings)
+    assert wrong_access_exc.value.code == "INVALID_TOKEN"
+
+    # Empty / whitespace token rejected with 403 ADMIN_STEP_UP_REQUIRED
+    with pytest.raises(AppError) as empty_exc:
+        decode_admin_step_up_token("   ", expected_user_id=admin_id, settings=test_settings)
+    assert empty_exc.value.status_code == 403
+    assert empty_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+
+    # Malformed / wrong-signature token rejected
+    with pytest.raises(AppError) as malformed_exc:
+        decode_admin_step_up_token("not.a.jwt", expected_user_id=admin_id, settings=test_settings)
+    assert malformed_exc.value.status_code == 403
+    assert malformed_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+
+    # Token belonging to another user rejected
+    with pytest.raises(AppError) as other_user_exc:
+        decode_admin_step_up_token(
+            token,
+            expected_user_id=other_admin_id,
+            settings=test_settings,
+        )
+    assert other_user_exc.value.status_code == 403
+    assert other_user_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+
+    # Regular access token (missing admin_step_up purpose) rejected
+    access_token = create_access_token(admin_id, test_settings)
+    with pytest.raises(AppError) as access_as_step_up_exc:
+        decode_admin_step_up_token(
+            access_token,
+            expected_user_id=admin_id,
+            settings=test_settings,
+        )
+    assert access_as_step_up_exc.value.status_code == 403
+    assert access_as_step_up_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+
+    # Expired token (after 30 seconds) rejected
+    expired_token, _ = create_admin_step_up_token(
+        admin_id,
+        test_settings,
+        now=issued_at - timedelta(seconds=ADMIN_STEP_UP_TTL_SECONDS + 1),
+    )
+    with pytest.raises(AppError) as expired_exc:
+        decode_admin_step_up_token(
+            expired_token,
+            expected_user_id=admin_id,
+            settings=test_settings,
+            error_message="Sessão administrativa expirada.",
+        )
+    assert expired_exc.value.status_code == 403
+    assert expired_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+    assert expired_exc.value.message == "Sessão administrativa expirada."
+
+    # Token without exp claim rejected
+    no_exp_token = jwt.encode(
+        {"sub": str(admin_id), "purpose": ADMIN_STEP_UP_PURPOSE},
+        test_settings.jwt_secret_key.get_secret_value(),
+        algorithm=test_settings.jwt_algorithm,
+    )
+    with pytest.raises(AppError) as no_exp_exc:
+        decode_admin_step_up_token(
+            no_exp_token,
+            expected_user_id=admin_id,
+            settings=test_settings,
+        )
+    assert no_exp_exc.value.status_code == 403
+    assert no_exp_exc.value.code == "ADMIN_STEP_UP_REQUIRED"

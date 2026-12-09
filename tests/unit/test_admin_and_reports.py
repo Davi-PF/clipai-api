@@ -1,18 +1,27 @@
 """Unit tests for RBAC admin guard, ClipReport, ReportService, AdminRepository, and AdminService."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
+import pyotp
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import UserScopedTTLCache
-from app.core.dependencies import get_admin_user
+from app.core.config import Settings
+from app.core.dependencies import get_admin_user, require_admin_step_up
 from app.core.exceptions import AppError
+from app.core.security import (
+    ADMIN_STEP_UP_TTL_SECONDS,
+    create_admin_step_up_token,
+    decode_admin_step_up_token,
+    encrypt_totp_secret,
+    generate_totp_secret,
+)
 from app.models.clip import Clip
 from app.models.game import Game
 from app.models.report import ClipReport
@@ -29,6 +38,8 @@ from app.repositories.report_repository import ReportRepository
 from app.schemas.admin import (
     AdminClipPrivacyUpdateRequest,
     AdminReportReviewRequest,
+    AdminStepUpRequest,
+    AdminStepUpResponse,
     AdminUserStatusUpdateRequest,
 )
 from app.schemas.report import ClipReportCreateRequest
@@ -588,3 +599,123 @@ async def test_admin_service_overview_analytics_reports_clips_and_users(
     assert suspended.clips_count == 1
     assert suspended.reports_count == 2
     service._refresh_token_repo.revoke_all_for_user.assert_awaited_once()
+
+
+def test_admin_step_up_schema_dependency_and_service_unit(test_settings: Settings) -> None:
+    """Verify step-up Pydantic validation, require_admin_step_up guard, and AdminService methods."""
+    # Schema accepts 6-digit string (with whitespace trimming) and rejects invalid formats
+    valid_req = AdminStepUpRequest(code=" 123456 ")
+    assert valid_req.code == "123456"
+
+    for invalid_code in ("12345", "1234567", "12ab56", "", 123456):
+        with pytest.raises(ValidationError):
+            AdminStepUpRequest.model_validate({"code": invalid_code})
+
+    now = datetime.now(UTC)
+    sample_resp = AdminStepUpResponse(
+        step_up_token="tok",
+        expires_in_seconds=ADMIN_STEP_UP_TTL_SECONDS,
+        expires_at=now,
+    )
+    dumped = sample_resp.model_dump(by_alias=True)
+    assert set(dumped.keys()) == {"stepUpToken", "expiresInSeconds", "expiresAt"}
+    assert dumped["expiresInSeconds"] == 30
+
+    # Setup AdminService and admin users
+    session = AsyncMock(spec=AsyncSession)
+    storage = MagicMock(spec=StorageService)
+    service = AdminService(session=session, storage_service=storage, settings=test_settings)
+
+    secret = generate_totp_secret()
+    admin_with_2fa = _make_user("admin_2fa", is_admin=True)
+    admin_with_2fa.is_2fa_enabled = True
+    admin_with_2fa.totp_secret_encrypted = encrypt_totp_secret(secret, test_settings)
+
+    admin_without_2fa = _make_user("admin_no_2fa", is_admin=True)
+    admin_without_2fa.is_2fa_enabled = False
+    admin_without_2fa.totp_secret_encrypted = None
+
+    # Admin without 2FA -> 403 ADMIN_2FA_NOT_ENABLED
+    no_2fa_payload = AdminStepUpRequest(code="123456")
+    with pytest.raises(AppError) as no_2fa_exc:
+        service.verify_step_up(admin_without_2fa, no_2fa_payload)
+    assert no_2fa_exc.value.status_code == 403
+    assert no_2fa_exc.value.code == "ADMIN_2FA_NOT_ENABLED"
+    assert (
+        no_2fa_exc.value.message
+        == "Ative o 2FA na sua conta antes de aceder ao painel administrativo."
+    )
+
+    # Invalid TOTP code -> 403 INVALID_ADMIN_2FA_CODE
+    valid_totp = pyotp.TOTP(secret).now()
+    wrong_totp = "000000" if valid_totp != "000000" else "999999"
+    wrong_code_payload = AdminStepUpRequest(code=wrong_totp)
+    with pytest.raises(AppError) as wrong_code_exc:
+        service.verify_step_up(admin_with_2fa, wrong_code_payload)
+    assert wrong_code_exc.value.status_code == 403
+    assert wrong_code_exc.value.code == "INVALID_ADMIN_2FA_CODE"
+    assert wrong_code_exc.value.message == "Código 2FA inválido ou expirado."
+
+    # Valid TOTP code -> issues 30s JWT
+    issued = service.verify_step_up(admin_with_2fa, AdminStepUpRequest(code=valid_totp))
+    assert issued.expires_in_seconds == 30
+    decoded = decode_admin_step_up_token(
+        issued.step_up_token,
+        expected_user_id=admin_with_2fa.id,
+        settings=test_settings,
+    )
+    assert decoded["purpose"] == "admin_step_up"
+    assert decoded["sub"] == str(admin_with_2fa.id)
+
+    # require_admin_step_up dependency accepts valid token and rejects missing/expired/wrong-sub
+    assert (
+        require_admin_step_up(
+            admin_user=admin_with_2fa,
+            settings=test_settings,
+            x_admin_step_up=issued.step_up_token,
+        )
+        is admin_with_2fa
+    )
+    with pytest.raises(AppError) as missing_header_exc:
+        require_admin_step_up(
+            admin_user=admin_with_2fa,
+            settings=test_settings,
+            x_admin_step_up=None,
+        )
+    assert missing_header_exc.value.status_code == 403
+    assert missing_header_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+    assert (
+        missing_header_exc.value.message
+        == "Verificação 2FA obrigatória ou sessão administrativa expirada."
+    )
+
+    with pytest.raises(AppError) as wrong_owner_exc:
+        require_admin_step_up(
+            admin_user=admin_without_2fa,
+            settings=test_settings,
+            x_admin_step_up=issued.step_up_token,
+        )
+    assert wrong_owner_exc.value.status_code == 403
+    assert wrong_owner_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+
+    # refresh_step_up succeeds with valid token and rejects missing/expired tokens
+    refreshed = service.refresh_step_up(admin_with_2fa, issued.step_up_token)
+    assert refreshed.expires_in_seconds == 30
+    assert refreshed.step_up_token != issued.step_up_token
+
+    with pytest.raises(AppError) as missing_refresh_exc:
+        service.refresh_step_up(admin_with_2fa, None)
+    assert missing_refresh_exc.value.status_code == 403
+    assert missing_refresh_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+    assert missing_refresh_exc.value.message == "Sessão administrativa expirada."
+
+    expired_token, _ = create_admin_step_up_token(
+        admin_with_2fa.id,
+        test_settings,
+        now=now - timedelta(seconds=31),
+    )
+    with pytest.raises(AppError) as expired_refresh_exc:
+        service.refresh_step_up(admin_with_2fa, expired_token)
+    assert expired_refresh_exc.value.status_code == 403
+    assert expired_refresh_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
+    assert expired_refresh_exc.value.message == "Sessão administrativa expirada."
