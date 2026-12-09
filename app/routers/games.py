@@ -29,7 +29,6 @@ def get_clip_service(
 
 @router.get(
     "",
-    response_model=PaginatedResponse[GameResponse],
     summary="Lista jogos disponíveis com busca opcional",
 )
 async def list_games(
