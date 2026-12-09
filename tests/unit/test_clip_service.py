@@ -13,7 +13,7 @@ from app.core.exceptions import AppError
 from app.models.clip import Clip, Tag
 from app.models.game import Game
 from app.models.user import User
-from app.schemas.clip import ClipUpdateRequest, UploadUrlRequest
+from app.schemas.clip import ClipListParams, ClipUpdateRequest, UploadUrlRequest
 from app.services.clip_service import ClipService
 from app.services.storage_service import StorageService, StoredObjectMetadata
 
@@ -250,7 +250,7 @@ async def test_privacy_and_ownership_guards_on_detail_list_update_delete(
     assert detail.slug == friends_clip.slug
 
     with pytest.raises(AppError) as anon_mine:
-        await service.list_clips(mine=True, current_user=None)
+        await service.list_clips(ClipListParams(mine=True), current_user=None)
     assert anon_mine.value.status_code == 401
 
     # Update & delete forbid non-owners
@@ -326,7 +326,9 @@ async def test_list_clips_forwards_period_and_marks_only_top_highlight(
     service._clip_repo.get_user_interaction_clip_ids.return_value = (set(), set())
     service._clip_repo.get_top_highlight_clip_id.return_value = top_clip.id
 
-    res = await service.list_clips(sort="featured", period="7d", page=1, page_size=4)
+    res = await service.list_clips(
+        ClipListParams(sort="featured", period="7d", page=1, page_size=4)
+    )
     service._clip_repo.list_clips.assert_awaited_once()
     call_kwargs = service._clip_repo.list_clips.call_args.kwargs
     assert call_kwargs["sort"] == "featured"
@@ -339,7 +341,10 @@ async def test_list_clips_forwards_period_and_marks_only_top_highlight(
 
     # When sort != featured, top highlight lookup always uses period="all"
     service._clip_repo.get_top_highlight_clip_id.reset_mock()
-    await service.list_clips(sort="most_viewed", period="30d", current_user=owner)
+    await service.list_clips(
+        ClipListParams(sort="most_viewed", period="30d"),
+        current_user=owner,
+    )
     service._clip_repo.get_top_highlight_clip_id.assert_awaited_once_with(
         current_user_id=owner.id,
         period="all",
@@ -348,7 +353,7 @@ async def test_list_clips_forwards_period_and_marks_only_top_highlight(
     # Empty result skips top highlight lookup
     service._clip_repo.get_top_highlight_clip_id.reset_mock()
     service._clip_repo.list_clips.return_value = ([], 0)
-    empty_res = await service.list_clips(sort="featured", period="7d")
+    empty_res = await service.list_clips(ClipListParams(sort="featured", period="7d"))
     assert empty_res.items == []
     service._clip_repo.get_top_highlight_clip_id.assert_not_awaited()
 

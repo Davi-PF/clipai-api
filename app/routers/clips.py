@@ -161,22 +161,7 @@ async def list_clips(
     clip_service: ClipService = Depends(get_clip_service),
 ) -> PaginatedResponse[ClipSummaryResponse]:
     """List ready clips with search, filtering, and pagination."""
-    return await clip_service.list_clips(
-        q=params.q,
-        game=params.game,
-        game_id=params.game_id,
-        game_slug=params.game_slug,
-        tag=params.tag,
-        author=params.author,
-        mine=params.mine,
-        favorited=params.favorited,
-        collection_id=params.collection_id,
-        sort=params.sort,
-        period=params.period,
-        page=params.page,
-        page_size=params.page_size,
-        current_user=current_user,
-    )
+    return await clip_service.list_clips(params, current_user=current_user)
 
 
 @router.get(

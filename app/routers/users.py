@@ -9,7 +9,7 @@ from app.core.dependencies import get_current_user, get_optional_user
 from app.models.user import User
 from app.routers.clips import get_clip_service, get_storage_service
 from app.routers.collections import get_collection_service
-from app.schemas.clip import ClipSummaryResponse
+from app.schemas.clip import ClipListParams, ClipSummaryResponse
 from app.schemas.collection import CollectionSummaryResponse
 from app.schemas.common import PaginatedResponse
 from app.schemas.user import (
@@ -135,9 +135,7 @@ async def list_my_favorites(
 ) -> PaginatedResponse[ClipSummaryResponse]:
     """List favorited ready clips for the authenticated user."""
     return await clip_service.list_clips(
-        favorited=True,
-        page=page,
-        page_size=page_size,
+        ClipListParams(favorited=True, page=page, page_size=page_size),
         current_user=current_user,
     )
 
@@ -192,10 +190,7 @@ async def list_user_clips(
     """List ready clips authored by the specified username respecting privacy."""
     is_self = current_user is not None and current_user.username.lower() == username.strip().lower()
     return await clip_service.list_clips(
-        author=username,
-        mine=is_self,
-        page=page,
-        page_size=page_size,
+        ClipListParams(author=username, mine=is_self, page=page, page_size=page_size),
         current_user=current_user,
     )
 

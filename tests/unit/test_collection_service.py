@@ -16,6 +16,7 @@ from app.models.clip import Clip
 from app.models.collection import Collection, CollectionClip
 from app.models.user import User
 from app.repositories.collection_repository import CollectionRepository
+from app.schemas.clip import ClipListParams
 from app.schemas.collection import (
     CollectionAddClipRequest,
     CollectionCreateRequest,
@@ -201,13 +202,13 @@ async def test_clip_service_social_and_collection_filter_guards(
     friends_clip = _make_clip(owner, status="ready", privacy="friends")
 
     with pytest.raises(AppError) as anon_fav:
-        await service.list_clips(favorited=True, current_user=None)
+        await service.list_clips(ClipListParams(favorited=True), current_user=None)
     assert anon_fav.value.status_code == 401
 
     service._collection_repo = AsyncMock()
     service._collection_repo.get_by_id.return_value = None
     with pytest.raises(AppError) as missing_coll:
-        await service.list_clips(collection_id=uuid4(), current_user=None)
+        await service.list_clips(ClipListParams(collection_id=uuid4()), current_user=None)
     assert missing_coll.value.status_code == 404
 
     service._collection_repo.get_by_id.return_value = Collection(
@@ -217,7 +218,7 @@ async def test_clip_service_social_and_collection_filter_guards(
         privacy="friends",
     )
     with pytest.raises(AppError) as anon_coll:
-        await service.list_clips(collection_id=uuid4(), current_user=None)
+        await service.list_clips(ClipListParams(collection_id=uuid4()), current_user=None)
     assert anon_coll.value.status_code == 401
 
     service._clip_repo = AsyncMock()
