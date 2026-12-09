@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from app.models.game import Game
     from app.models.user import User
 
+GEN_RANDOM_UUID_SQL = "gen_random_uuid()"
+
 
 class Tag(Base):
     """Normalized tag entity reusable across clips."""
@@ -39,7 +41,7 @@ class Tag(Base):
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(GEN_RANDOM_UUID_SQL),
     )
     name: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     slug: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
@@ -137,7 +139,7 @@ class Clip(TimestampMixin, Base):
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(GEN_RANDOM_UUID_SQL),
     )
     slug: Mapped[str] = mapped_column(String(32), nullable=False)
     user_id: Mapped[UUID] = mapped_column(
@@ -268,7 +270,7 @@ class ClipView(Base):
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(GEN_RANDOM_UUID_SQL),
     )
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
