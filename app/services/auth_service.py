@@ -590,7 +590,7 @@ class AuthService:
 
     async def _generate_unique_discord_username(self, raw_username: str) -> str:
         """Normalize Discord username to ^[a-zA-Z0-9_]{3,30}$ and ensure uniqueness."""
-        normalized = re.sub(r"[^a-zA-Z0-9_]", "_", raw_username.strip().lower())
+        normalized = re.sub(r"\W", "_", raw_username.strip().lower(), flags=re.ASCII)
         normalized = re.sub(r"_+", "_", normalized).strip("_")
         if len(normalized) < 3:
             normalized = f"user_{normalized or 'player'}"
