@@ -30,7 +30,6 @@ def get_bot_service(
 
 @router.get(
     "/users/{discord_id}/recent-views",
-    response_model=BotRecentViewsResponse,
     dependencies=[Depends(verify_bot_api_key)],
     summary="Retorna os últimos clipes assistidos por um usuário vinculado pelo Discord ID",
 )
