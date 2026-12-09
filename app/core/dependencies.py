@@ -1,6 +1,7 @@
 """FastAPI authentication and authorization dependencies."""
 
 import secrets
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, Header, status
@@ -10,10 +11,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings, get_settings
 from app.core.database import get_db
 from app.core.exceptions import AppError
-from app.core.security import TokenType, decode_jwt_token
+from app.core.security import (
+    ADMIN_STEP_UP_DEFAULT_ERROR_MSG,
+    ADMIN_STEP_UP_REQUIRED_CODE,
+    TokenType,
+    decode_admin_step_up_token,
+    decode_jwt_token,
+)
 from app.models.user import User
 from app.repositories.user_repository import UserRepository
 from app.services.discord_webhook_service import DiscordWebhookService
+
+ADMIN_STEP_UP_HEADER = "X-Admin-Step-Up"
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -100,6 +109,28 @@ def get_admin_user(
             message="Acesso restrito a administradores.",
         )
     return current_user
+
+
+def require_admin_step_up(
+    admin_user: Annotated[User, Depends(get_admin_user)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    x_admin_step_up: Annotated[str | None, Header(alias=ADMIN_STEP_UP_HEADER)] = None,
+) -> User:
+    """Ensure the authenticated admin presents a valid 30s 2FA step-up JWT."""
+    if not x_admin_step_up:
+        raise AppError(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code=ADMIN_STEP_UP_REQUIRED_CODE,
+            message=ADMIN_STEP_UP_DEFAULT_ERROR_MSG,
+        )
+
+    decode_admin_step_up_token(
+        x_admin_step_up,
+        expected_user_id=admin_user.id,
+        settings=settings,
+        error_message=ADMIN_STEP_UP_DEFAULT_ERROR_MSG,
+    )
+    return admin_user
 
 
 def verify_bot_api_key(

@@ -237,3 +237,27 @@ class AdminUserStatusUpdateRequest(BaseModel):
     """Payload for PATCH /api/v1/admin/users/{user_id}/status."""
 
     is_active: bool
+
+
+class AdminStepUpRequest(BaseModel):
+    """Payload for POST /api/v1/admin/step-up containing a 6-digit TOTP code."""
+
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+    @field_validator("code", mode="before")
+    @classmethod
+    def strip_code(cls, value: object) -> object:
+        """Trim surrounding whitespace before validating the 6-digit TOTP string."""
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+
+class AdminStepUpResponse(BaseModel):
+    """CamelCase response for POST /api/v1/admin/step-up and /step-up/refresh."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    step_up_token: str = Field(alias="stepUpToken")
+    expires_in_seconds: int = Field(alias="expiresInSeconds")
+    expires_at: datetime = Field(alias="expiresAt")

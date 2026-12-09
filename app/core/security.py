@@ -19,6 +19,10 @@ from app.core.config import Settings
 from app.core.exceptions import AppError
 
 _BACKUP_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+ADMIN_STEP_UP_TTL_SECONDS = 30
+ADMIN_STEP_UP_PURPOSE = "admin_step_up"
+ADMIN_STEP_UP_REQUIRED_CODE = "ADMIN_STEP_UP_REQUIRED"
+ADMIN_STEP_UP_DEFAULT_ERROR_MSG = "Verificação 2FA obrigatória ou sessão administrativa expirada."
 
 
 class TokenType(StrEnum):
@@ -30,6 +34,7 @@ class TokenType(StrEnum):
     TWO_FA_PENDING = "2fa_pending"
     TWO_FA_CHALLENGE = "2fa_challenge"
     DISCORD_OAUTH_STATE = "discord_oauth_state"
+    ADMIN_STEP_UP = "admin_step_up"
 
 
 # OWASP-recommended Argon2id parameters per docs/SECURITY.md
@@ -169,6 +174,71 @@ def create_2fa_challenge_token(
             "remember_me": remember_me,
         },
     )
+
+
+def _admin_step_up_required_error(message: str) -> AppError:
+    """Create standardized 403 error for missing, invalid, or expired admin step-up JWT."""
+    return AppError(
+        status_code=status.HTTP_403_FORBIDDEN,
+        code=ADMIN_STEP_UP_REQUIRED_CODE,
+        message=message,
+    )
+
+
+def create_admin_step_up_token(
+    user_id: UUID,
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+    ttl_seconds: int = ADMIN_STEP_UP_TTL_SECONDS,
+) -> tuple[str, datetime]:
+    """Create a short-lived (30s) signed JWT authorizing admin step-up actions."""
+    issued_at = (now or datetime.now(UTC)).astimezone(UTC)
+    expires_at = issued_at + timedelta(seconds=ttl_seconds)
+    payload: dict[str, Any] = {
+        "sub": str(user_id),
+        "purpose": ADMIN_STEP_UP_PURPOSE,
+        "type": TokenType.ADMIN_STEP_UP.value,
+        "iat": issued_at,
+        "exp": expires_at,
+        "jti": str(uuid4()),
+    }
+    token = jwt.encode(
+        payload,
+        settings.jwt_secret_key.get_secret_value(),
+        algorithm=settings.jwt_algorithm,
+    )
+    return token, expires_at
+
+
+def decode_admin_step_up_token(
+    token: str,
+    *,
+    expected_user_id: UUID,
+    settings: Settings,
+    error_message: str = ADMIN_STEP_UP_DEFAULT_ERROR_MSG,
+) -> dict[str, Any]:
+    """Decode and strictly validate an admin step-up JWT bound to the expected user."""
+    cleaned = token.strip()
+    if not cleaned:
+        raise _admin_step_up_required_error(error_message)
+
+    try:
+        payload = jwt.decode(
+            cleaned,
+            settings.jwt_secret_key.get_secret_value(),
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["sub", "exp"]},
+        )
+    except jwt.InvalidTokenError as exc:
+        raise _admin_step_up_required_error(error_message) from exc
+
+    if payload.get("purpose") != ADMIN_STEP_UP_PURPOSE or payload.get("sub") != str(
+        expected_user_id
+    ):
+        raise _admin_step_up_required_error(error_message)
+
+    return payload
 
 
 def create_discord_state_token(
