@@ -1,5 +1,6 @@
 """SQLAlchemy 2.0 async repository for Clip persistence, interactions, and filtering."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -16,6 +17,26 @@ from app.models.game import Game
 from app.models.user import User
 
 _PERIOD_DAYS: dict[str, int] = {"7d": 7, "30d": 30}
+
+
+@dataclass(frozen=True, slots=True)
+class ClipCreateData:
+    """Parameters required to persist a new pending_upload clip and its tags."""
+
+    clip_id: UUID
+    slug: str
+    user_id: UUID
+    game_id: UUID | None
+    title: str
+    description: str | None
+    privacy: str
+    video_object_key: str
+    thumbnail_object_key: str | None
+    file_size_bytes: int
+    duration_seconds: Decimal
+    mime_type: str
+    technical_metadata: dict[str, Any]
+    tags: list[Tag]
 
 
 class ClipRepository:
@@ -99,45 +120,28 @@ class ClipRepository:
         result = await self._session.execute(stmt)
         return int(result.scalar_one())
 
-    async def create(
-        self,
-        *,
-        clip_id: UUID,
-        slug: str,
-        user_id: UUID,
-        game_id: UUID | None,
-        title: str,
-        description: str | None,
-        privacy: str,
-        video_object_key: str,
-        thumbnail_object_key: str | None,
-        file_size_bytes: int,
-        duration_seconds: Decimal,
-        mime_type: str,
-        technical_metadata: dict[str, Any],
-        tags: list[Tag],
-    ) -> Clip:
+    async def create(self, data: ClipCreateData) -> Clip:
         """Insert a new pending_upload clip and associate normalized tags."""
         clip = Clip(
-            id=clip_id,
-            slug=slug,
-            user_id=user_id,
-            game_id=game_id,
-            title=title,
-            description=description,
+            id=data.clip_id,
+            slug=data.slug,
+            user_id=data.user_id,
+            game_id=data.game_id,
+            title=data.title,
+            description=data.description,
             status="pending_upload",
-            privacy=privacy,
-            video_object_key=video_object_key,
-            thumbnail_object_key=thumbnail_object_key,
-            file_size_bytes=file_size_bytes,
-            duration_seconds=duration_seconds,
-            mime_type=mime_type,
-            technical_metadata=technical_metadata,
+            privacy=data.privacy,
+            video_object_key=data.video_object_key,
+            thumbnail_object_key=data.thumbnail_object_key,
+            file_size_bytes=data.file_size_bytes,
+            duration_seconds=data.duration_seconds,
+            mime_type=data.mime_type,
+            technical_metadata=data.technical_metadata,
         )
         self._session.add(clip)
         await self._session.flush()
 
-        for tag in tags:
+        for tag in data.tags:
             self._session.add(ClipTag(clip_id=clip.id, tag_id=tag.id))
         await self._session.flush()
         return clip

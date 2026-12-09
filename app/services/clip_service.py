@@ -13,7 +13,7 @@ from app.core.exceptions import AppError
 from app.core.privacy import are_friends, ensure_clip_viewable, ensure_collection_viewable
 from app.models.clip import Clip
 from app.models.user import User
-from app.repositories.clip_repository import ClipRepository
+from app.repositories.clip_repository import ClipCreateData, ClipRepository
 from app.repositories.collection_repository import CollectionRepository
 from app.repositories.game_repository import GameRepository
 from app.repositories.tag_repository import TagRepository
@@ -115,20 +115,22 @@ class ClipService:
         tech_meta["container"] = "mp4" if payload.video_mime_type == "video/mp4" else "webm"
 
         await self._clip_repo.create(
-            clip_id=clip_id,
-            slug=slug,
-            user_id=current_user.id,
-            game_id=payload.game_id,
-            title=payload.title,
-            description=payload.description,
-            privacy=payload.privacy,
-            video_object_key=video_key,
-            thumbnail_object_key=thumb_key,
-            file_size_bytes=payload.video_size_bytes,
-            duration_seconds=Decimal(str(round(payload.duration_seconds, 2))),
-            mime_type=payload.video_mime_type,
-            technical_metadata=tech_meta,
-            tags=tags,
+            ClipCreateData(
+                clip_id=clip_id,
+                slug=slug,
+                user_id=current_user.id,
+                game_id=payload.game_id,
+                title=payload.title,
+                description=payload.description,
+                privacy=payload.privacy,
+                video_object_key=video_key,
+                thumbnail_object_key=thumb_key,
+                file_size_bytes=payload.video_size_bytes,
+                duration_seconds=Decimal(str(round(payload.duration_seconds, 2))),
+                mime_type=payload.video_mime_type,
+                technical_metadata=tech_meta,
+                tags=tags,
+            )
         )
         await self._session.commit()
 

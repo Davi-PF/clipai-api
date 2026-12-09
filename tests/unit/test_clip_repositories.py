@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.clip import Clip, ClipView, Tag
 from app.models.game import Game
-from app.repositories.clip_repository import ClipRepository
+from app.repositories.clip_repository import ClipCreateData, ClipRepository
 from app.repositories.game_repository import GameRepository
 from app.repositories.tag_repository import TagRepository, normalize_tag_slug
 
@@ -103,20 +103,22 @@ async def test_clip_repository_crud_and_filtering() -> None:
 
     tag = Tag(id=uuid4(), name="ace", slug="ace")
     created = await repo.create(
-        clip_id=uuid4(),
-        slug="newslug12",
-        user_id=user_id,
-        game_id=None,
-        title="Novo Clipe",
-        description=None,
-        privacy="public",
-        video_object_key="clips/u/c/video.mp4",
-        thumbnail_object_key=None,
-        file_size_bytes=2048,
-        duration_seconds=Decimal("10.00"),
-        mime_type="video/mp4",
-        technical_metadata={},
-        tags=[tag],
+        ClipCreateData(
+            clip_id=uuid4(),
+            slug="newslug12",
+            user_id=user_id,
+            game_id=None,
+            title="Novo Clipe",
+            description=None,
+            privacy="public",
+            video_object_key="clips/u/c/video.mp4",
+            thumbnail_object_key=None,
+            file_size_bytes=2048,
+            duration_seconds=Decimal("10.00"),
+            mime_type="video/mp4",
+            technical_metadata={},
+            tags=[tag],
+        )
     )
     assert created.slug == "newslug12"
 
