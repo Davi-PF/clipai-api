@@ -76,7 +76,7 @@ async def get_optional_user(
     return await _resolve_user_from_credentials(credentials, session, settings)
 
 
-async def get_verified_user(
+def get_verified_user(
     current_user: User = Depends(get_current_user),
 ) -> User:
     """Ensure the authenticated user has verified their e-mail address."""
@@ -89,7 +89,7 @@ async def get_verified_user(
     return current_user
 
 
-async def get_admin_user(
+def get_admin_user(
     current_user: User = Depends(get_current_user),
 ) -> User:
     """Ensure the authenticated active user holds administrator privileges."""
@@ -102,7 +102,7 @@ async def get_admin_user(
     return current_user
 
 
-async def verify_bot_api_key(
+def verify_bot_api_key(
     x_bot_api_key: str | None = Header(default=None, alias="X-Bot-Api-Key"),
     settings: Settings = Depends(get_settings),
 ) -> None:

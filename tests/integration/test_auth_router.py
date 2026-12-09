@@ -516,9 +516,9 @@ async def test_rate_limiting_and_validation_errors_in_pt_br(
 
         # get_verified_user blocks unverified users with 403 EMAIL_NOT_VERIFIED
         unverified_user = next(iter(store.users.values()))
-        await get_verified_user(unverified_user) if unverified_user.is_email_verified else None
+        get_verified_user(unverified_user) if unverified_user.is_email_verified else None
         with pytest.raises(Exception) as verified_exc:
-            await get_verified_user(unverified_user)
+            get_verified_user(unverified_user)
         assert verified_exc.value.status_code == status.HTTP_403_FORBIDDEN
         assert verified_exc.value.code == "EMAIL_NOT_VERIFIED"
 

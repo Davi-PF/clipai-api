@@ -36,7 +36,6 @@ def get_collection_service(
 
 @router.get(
     "",
-    response_model=PaginatedResponse[CollectionSummaryResponse],
     summary="Lista coleções acessíveis com contagem de clipes e preview de capas",
 )
 async def list_collections(
@@ -61,7 +60,6 @@ async def list_collections(
 
 @router.post(
     "",
-    response_model=CollectionSummaryResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Cria uma nova coleção de clipes",
 )
@@ -76,7 +74,6 @@ async def create_collection(
 
 @router.get(
     "/{collection_id}",
-    response_model=CollectionDetailResponse,
     summary="Retorna detalhes da coleção e sua lista paginada de clipes prontos",
 )
 async def get_collection_detail(
@@ -97,7 +94,6 @@ async def get_collection_detail(
 
 @router.patch(
     "/{collection_id}",
-    response_model=CollectionSummaryResponse,
     summary="Atualiza título, descrição, cor de destaque ou privacidade da coleção",
 )
 async def update_collection(
@@ -126,7 +122,6 @@ async def delete_collection(
 
 @router.post(
     "/{collection_id}/clips",
-    response_model=CollectionAddClipResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Adiciona um clipe pronto à coleção de forma idempotente",
 )

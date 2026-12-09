@@ -28,7 +28,6 @@ def get_friendship_service(
 
 @router.get(
     "",
-    response_model=PaginatedResponse[FriendItemResponse],
     summary="Lista paginada de amigos aceitos do usuário autenticado",
 )
 async def list_friends(
@@ -47,7 +46,6 @@ async def list_friends(
 
 @router.get(
     "/requests",
-    response_model=FriendRequestsResponse,
     summary="Lista pedidos de amizade pendentes recebidos e enviados",
 )
 async def list_friend_requests(
@@ -60,7 +58,6 @@ async def list_friend_requests(
 
 @router.post(
     "/request/{user_id}",
-    response_model=FriendshipActionResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Envia pedido de amizade (ou aceita automaticamente pedido reverso pendente)",
 )
@@ -75,7 +72,6 @@ async def send_friend_request(
 
 @router.post(
     "/{friendship_id}/accept",
-    response_model=FriendshipActionResponse,
     summary="Aceita um pedido de amizade pendente recebido",
 )
 async def accept_friend_request(

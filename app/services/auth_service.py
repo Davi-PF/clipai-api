@@ -3,7 +3,7 @@
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Any, NoReturn
+from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import status
@@ -590,7 +590,7 @@ class AuthService:
 
     async def _generate_unique_discord_username(self, raw_username: str) -> str:
         """Normalize Discord username to ^[a-zA-Z0-9_]{3,30}$ and ensure uniqueness."""
-        normalized = re.sub(r"[^a-zA-Z0-9_]", "_", raw_username.strip().lower())
+        normalized = re.sub(r"\W", "_", raw_username.strip().lower(), flags=re.ASCII)
         normalized = re.sub(r"_+", "_", normalized).strip("_")
         if len(normalized) < 3:
             normalized = f"user_{normalized or 'player'}"
@@ -794,7 +794,7 @@ class AuthService:
         now = datetime.now(UTC)
         consumed = await self._desktop_code_repo.consume_atomic(code_hash, now=now)
         if consumed is None:
-            await self._raise_desktop_code_rejection(code_hash, now=now)
+            raise await self._build_desktop_code_rejection(code_hash, now=now)
 
         user = await self._user_repo.get_by_id(consumed.user_id)
         if user is None or not user.is_active:
@@ -824,11 +824,11 @@ class AuthService:
             user=UserMeResponse.model_validate(user),
         )
 
-    async def _raise_desktop_code_rejection(self, code_hash: str, *, now: datetime) -> NoReturn:
-        """Raise a specific PT-BR 400 error explaining why a desktop code was rejected."""
+    async def _build_desktop_code_rejection(self, code_hash: str, *, now: datetime) -> AppError:
+        """Build a specific PT-BR 400 error explaining why a desktop code was rejected."""
         existing = await self._desktop_code_repo.get_by_code_hash(code_hash)
         if existing is not None and existing.used_at is not None:
-            raise AppError(
+            return AppError(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 code="INVALID_DESKTOP_CODE",
                 message=(
@@ -837,7 +837,7 @@ class AuthService:
                 ),
             )
         if existing is not None and existing.expires_at <= now:
-            raise AppError(
+            return AppError(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 code="INVALID_DESKTOP_CODE",
                 message=(
@@ -845,7 +845,7 @@ class AuthService:
                     "Inicie o login novamente pelo aplicativo desktop."
                 ),
             )
-        raise AppError(
+        return AppError(
             status_code=status.HTTP_400_BAD_REQUEST,
             code="INVALID_DESKTOP_CODE",
             message="Código de autorização desktop inválido.",

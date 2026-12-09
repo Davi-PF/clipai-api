@@ -7,7 +7,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, EmailStr, Field, field
 
 from app.schemas.user import UserAuthSummary, UserMeResponse, UserRegisteredResponse
 
-_USERNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]{3,30}$")
+_USERNAME_PATTERN = re.compile(r"^\w{3,30}$", re.ASCII)
 _SPECIAL_CHAR_PATTERN = re.compile(r"[^a-zA-Z0-9\s]")
 
 

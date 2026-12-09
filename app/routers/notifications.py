@@ -27,7 +27,6 @@ def get_notification_service(
 
 @router.get(
     "",
-    response_model=NotificationListResponse,
     summary="Lista paginada de notificações do usuário autenticado com contagem de não lidas",
 )
 async def list_notifications(
@@ -48,7 +47,6 @@ async def list_notifications(
 
 @router.patch(
     "/{notification_id}/read",
-    response_model=NotificationItemResponse,
     summary="Marca uma notificação específica como lida",
 )
 async def mark_notification_as_read(
@@ -62,7 +60,6 @@ async def mark_notification_as_read(
 
 @router.post(
     "/read-all",
-    response_model=MarkAllNotificationsReadResponse,
     summary="Marca todas as notificações do usuário autenticado como lidas",
 )
 async def mark_all_notifications_as_read(

@@ -9,7 +9,7 @@ from app.core.dependencies import get_current_user, get_optional_user
 from app.models.user import User
 from app.routers.clips import get_clip_service, get_storage_service
 from app.routers.collections import get_collection_service
-from app.schemas.clip import ClipSummaryResponse
+from app.schemas.clip import ClipListParams, ClipSummaryResponse
 from app.schemas.collection import CollectionSummaryResponse
 from app.schemas.common import PaginatedResponse
 from app.schemas.user import (
@@ -44,7 +44,6 @@ def get_user_service(
 
 @router.get(
     "/me",
-    response_model=UserMeResponse,
     summary="Retorna o perfil completo do usuário autenticado",
 )
 async def get_current_user_profile(
@@ -56,7 +55,6 @@ async def get_current_user_profile(
 
 @router.patch(
     "/me",
-    response_model=UserMeResponse,
     summary="Atualiza nome de exibição, biografia e origem do avatar",
 )
 async def update_current_user_profile(
@@ -70,7 +68,6 @@ async def update_current_user_profile(
 
 @router.post(
     "/me/avatar/upload-url",
-    response_model=AvatarUploadUrlResponse,
     summary="Gera Presigned PUT URL no Cloudflare R2 para envio de avatar personalizado",
 )
 async def create_avatar_upload_url(
@@ -84,7 +81,6 @@ async def create_avatar_upload_url(
 
 @router.post(
     "/me/avatar/confirm",
-    response_model=UserMeResponse,
     summary="Confirma o envio do avatar no R2, remove o anterior e ativa avatar customizado",
 )
 async def confirm_avatar_upload(
@@ -98,7 +94,6 @@ async def confirm_avatar_upload(
 
 @router.delete(
     "/me/discord",
-    response_model=UserMeResponse,
     summary="Desvincula a conta do Discord (exige senha local configurada)",
 )
 async def unlink_discord_account(
@@ -111,7 +106,6 @@ async def unlink_discord_account(
 
 @router.post(
     "/me/discord/use-avatar",
-    response_model=UserMeResponse,
     summary="Alterna a origem do avatar para o avatar do Discord vinculado",
 )
 async def use_discord_avatar(
@@ -124,7 +118,6 @@ async def use_discord_avatar(
 
 @router.get(
     "/me/favorites",
-    response_model=PaginatedResponse[ClipSummaryResponse],
     summary="Lista paginada dos clipes favoritados pelo usuário autenticado",
 )
 async def list_my_favorites(
@@ -135,16 +128,13 @@ async def list_my_favorites(
 ) -> PaginatedResponse[ClipSummaryResponse]:
     """List favorited ready clips for the authenticated user."""
     return await clip_service.list_clips(
-        favorited=True,
-        page=page,
-        page_size=page_size,
+        ClipListParams(favorited=True, page=page, page_size=page_size),
         current_user=current_user,
     )
 
 
 @router.get(
     "/search",
-    response_model=PaginatedResponse[UserSearchItemResponse],
     summary="Busca usuários por username, nome de exibição ou @discord",
 )
 async def search_users(
@@ -165,7 +155,6 @@ async def search_users(
 
 @router.get(
     "/{username}",
-    response_model=UserPublicResponse,
     summary="Retorna o perfil público e estatísticas básicas de um usuário",
 )
 async def get_public_user_profile(
@@ -179,7 +168,6 @@ async def get_public_user_profile(
 
 @router.get(
     "/{username}/clips",
-    response_model=PaginatedResponse[ClipSummaryResponse],
     summary="Lista paginada dos clipes de um usuário",
 )
 async def list_user_clips(
@@ -192,17 +180,13 @@ async def list_user_clips(
     """List ready clips authored by the specified username respecting privacy."""
     is_self = current_user is not None and current_user.username.lower() == username.strip().lower()
     return await clip_service.list_clips(
-        author=username,
-        mine=is_self,
-        page=page,
-        page_size=page_size,
+        ClipListParams(author=username, mine=is_self, page=page, page_size=page_size),
         current_user=current_user,
     )
 
 
 @router.get(
     "/{username}/collections",
-    response_model=PaginatedResponse[CollectionSummaryResponse],
     summary="Lista paginada das coleções exibidas no perfil público de um usuário",
 )
 async def list_user_collections(

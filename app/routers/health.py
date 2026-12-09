@@ -1,5 +1,7 @@
 """Healthcheck HTTP router."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,13 +15,12 @@ router = APIRouter(tags=["Health"])
 
 @router.get(
     "/health",
-    response_model=HealthResponse,
     summary="Verifica saúde da API e conectividade com o banco",
 )
 async def health_check(
     response: Response,
-    session: AsyncSession = Depends(get_db),
-    settings: Settings = Depends(get_settings),
+    session: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> HealthResponse:
     """Return application version and PostgreSQL connection status."""
     service = HealthService(session=session, settings=settings)

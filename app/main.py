@@ -27,8 +27,10 @@ from app.routers.users import router as users_router
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage startup and graceful shutdown of shared async resources."""
-    yield
-    await dispose_engine()
+    try:
+        yield
+    finally:
+        await dispose_engine()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

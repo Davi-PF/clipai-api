@@ -125,7 +125,6 @@ def _extract_request_metadata(request: Request) -> tuple[str | None, str | None]
 
 @router.post(
     "/register",
-    response_model=RegisterResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit(scope="auth_register", max_requests=5, window_seconds=60))],
     summary="Registra um novo usuário e envia e-mail de confirmação",
@@ -140,7 +139,6 @@ async def register(
 
 @router.post(
     "/verify-email",
-    response_model=MessageResponse,
     summary="Confirma o endereço de e-mail via token",
 )
 async def verify_email(
@@ -153,7 +151,6 @@ async def verify_email(
 
 @router.post(
     "/resend-verification",
-    response_model=MessageResponse,
     dependencies=[
         Depends(
             rate_limit(
@@ -176,7 +173,6 @@ async def resend_verification(
 
 @router.post(
     "/login",
-    response_model=LoginResponse,
     dependencies=[
         Depends(
             rate_limit(
@@ -210,7 +206,6 @@ async def login(
 
 @router.post(
     "/2fa/setup",
-    response_model=TwoFactorSetupResponse,
     summary="Gera segredo Base32 criptografado com Fernet e URI otpauth para 2FA TOTP",
 )
 async def setup_two_factor(
@@ -223,7 +218,6 @@ async def setup_two_factor(
 
 @router.post(
     "/2fa/enable",
-    response_model=TwoFactorEnableResponse,
     summary="Valida código TOTP de 6 dígitos, ativa o 2FA e gera 8 códigos de backup",
 )
 async def enable_two_factor(
@@ -237,7 +231,6 @@ async def enable_two_factor(
 
 @router.post(
     "/2fa/disable",
-    response_model=MessageResponse,
     summary="Valida senha atual e código TOTP/backup para desativar o 2FA",
 )
 async def disable_two_factor(
@@ -251,7 +244,6 @@ async def disable_two_factor(
 
 @router.post(
     "/2fa/verify-login",
-    response_model=LoginResponse,
     dependencies=[
         Depends(
             rate_limit(
@@ -265,7 +257,6 @@ async def disable_two_factor(
 )
 @router.post(
     "/2fa/verify",
-    response_model=LoginResponse,
     include_in_schema=False,
     dependencies=[
         Depends(
@@ -297,7 +288,6 @@ async def verify_two_factor_login(
 
 @router.post(
     "/refresh",
-    response_model=RefreshResponse,
     summary="Rotaciona o refresh token e emite novo access token",
 )
 async def refresh(
@@ -342,7 +332,6 @@ async def logout(
 
 @router.post(
     "/desktop/code",
-    response_model=DesktopAuthCodeResponse,
     summary="Gera código temporário de uso único para autenticação no app desktop",
 )
 async def create_desktop_auth_code(
@@ -361,7 +350,6 @@ async def create_desktop_auth_code(
 
 @router.post(
     "/desktop/exchange",
-    response_model=DesktopAuthExchangeResponse,
     dependencies=[
         Depends(
             rate_limit(
@@ -389,7 +377,6 @@ async def exchange_desktop_auth_code(
 
 @router.post(
     "/desktop/refresh",
-    response_model=DesktopRefreshResponse,
     dependencies=[
         Depends(
             rate_limit(
@@ -439,7 +426,6 @@ async def logout_desktop_session(
 
 @router.post(
     "/forgot-password",
-    response_model=MessageResponse,
     dependencies=[
         Depends(
             rate_limit(
@@ -462,7 +448,6 @@ async def forgot_password(
 
 @router.post(
     "/reset-password",
-    response_model=MessageResponse,
     summary="Redefine a senha e revoga sessões ativas",
 )
 async def reset_password(
@@ -475,7 +460,6 @@ async def reset_password(
 
 @router.get(
     "/discord/url",
-    response_model=DiscordAuthUrlResponse,
     summary="Gera URL oficial de autorização do Discord OAuth2 com state assinado",
 )
 async def get_discord_authorization_url(
@@ -489,7 +473,6 @@ async def get_discord_authorization_url(
 
 @router.post(
     "/discord/callback",
-    response_model=DiscordCallbackResponse,
     dependencies=[
         Depends(
             rate_limit(
@@ -524,7 +507,6 @@ async def handle_discord_callback(
 
 @router.get(
     "/me",
-    response_model=UserMeResponse,
     summary="Retorna os dados do usuário autenticado",
 )
 async def get_authenticated_user(

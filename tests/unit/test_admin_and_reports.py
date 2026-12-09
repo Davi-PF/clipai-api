@@ -124,14 +124,14 @@ def _make_report(
     )
 
 
-async def test_get_admin_user_guard_and_user_schemas_expose_is_admin() -> None:
+def test_get_admin_user_guard_and_user_schemas_expose_is_admin() -> None:
     """Verify get_admin_user blocks non-admins with 403 and schemas expose is_admin safely."""
     admin = _make_user("admin_user", is_admin=True)
     regular = _make_user("regular_user", is_admin=False)
 
-    assert await get_admin_user(admin) is admin
+    assert get_admin_user(admin) is admin
     with pytest.raises(AppError) as exc_info:
-        await get_admin_user(regular)
+        get_admin_user(regular)
     assert exc_info.value.status_code == 403
     assert exc_info.value.code == "FORBIDDEN"
     assert exc_info.value.message == "Acesso restrito a administradores."
@@ -335,10 +335,12 @@ async def test_admin_repository_overview_analytics_and_listings() -> None:
     clips_page, clips_total = await repo.list_clips(
         q="clutch", privacy="public", clip_status="ready"
     )
-    assert clips_total == 1 and clips_page == [clip]
+    assert clips_total == 1
+    assert clips_page == [clip]
     assert await repo.list_users() == ([], 0)
     users_page, users_total = await repo.list_users(q="owner", is_active=True)
-    assert users_total == 1 and users_page == [owner]
+    assert users_total == 1
+    assert users_page == [owner]
     assert await repo.count_clips_by_user_ids([]) == {}
     assert await repo.count_clips_by_user_ids([owner.id]) == {owner.id: 3}
     session.commit.assert_not_awaited()
@@ -499,7 +501,8 @@ async def test_admin_service_overview_analytics_reports_clips_and_users(
         admin,
     )
     assert dismissed.status == "dismissed"
-    assert dismissed.reviewed_by is not None and dismissed.reviewed_by.id == admin.id
+    assert dismissed.reviewed_by is not None
+    assert dismissed.reviewed_by.id == admin.id
 
     # Resolve hide clip + cache invalidation
     cache.set(creator.id, "analytics:overview", {"cached": True})

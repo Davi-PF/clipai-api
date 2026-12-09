@@ -49,7 +49,6 @@ def get_admin_service(
 
 @router.get(
     "/overview",
-    response_model=AdminOverviewResponse,
     summary="Retorna KPIs consolidados em tempo real para o painel administrativo",
 )
 async def get_admin_overview(
@@ -61,7 +60,6 @@ async def get_admin_overview(
 
 @router.get(
     "/analytics",
-    response_model=AdminAnalyticsResponse,
     summary="Retorna métricas globais da plataforma, série diária, jogos e top 10 criadores",
 )
 async def get_admin_analytics(
@@ -74,7 +72,6 @@ async def get_admin_analytics(
 
 @router.get(
     "/reports",
-    response_model=PaginatedResponse[AdminReportItemResponse],
     summary="Lista paginada da fila de denúncias de clipes",
 )
 async def list_admin_reports(
@@ -93,7 +90,6 @@ async def list_admin_reports(
 
 @router.patch(
     "/reports/{report_id}",
-    response_model=AdminReportItemResponse,
     summary="Julga uma denúncia pendente (descartar, ocultar ou excluir o clipe)",
 )
 async def review_admin_report(
@@ -108,7 +104,6 @@ async def review_admin_report(
 
 @router.get(
     "/clips",
-    response_model=PaginatedResponse[AdminClipItemResponse],
     summary="Lista paginada global de clipes com contagem de denúncias pendentes",
 )
 async def list_admin_clips(
@@ -131,7 +126,6 @@ async def list_admin_clips(
 
 @router.patch(
     "/clips/{clip_id}/privacy",
-    response_model=AdminClipItemResponse,
     summary="Altera forçadamente a privacidade de um clipe pela moderação",
 )
 async def update_admin_clip_privacy(
@@ -159,7 +153,6 @@ async def delete_admin_clip(
 
 @router.get(
     "/users",
-    response_model=PaginatedResponse[AdminUserItemResponse],
     summary="Lista paginada global de usuários com contagens de clipes e denúncias",
 )
 async def list_admin_users(
@@ -180,7 +173,6 @@ async def list_admin_users(
 
 @router.patch(
     "/users/{user_id}/status",
-    response_model=AdminUserItemResponse,
     summary="Suspende ou reativa a conta de um usuário (revogando refresh tokens ao suspender)",
 )
 async def update_admin_user_status(

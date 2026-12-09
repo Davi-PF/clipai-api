@@ -40,7 +40,6 @@ def get_analytics_service(
 
 @router.get(
     "/overview",
-    response_model=AnalyticsOverviewResponse,
     summary="Retorna KPIs consolidados, série diária, resumo por jogo e top 5 clipes do criador",
 )
 async def get_analytics_overview(
@@ -54,7 +53,6 @@ async def get_analytics_overview(
 
 @router.get(
     "/clips",
-    response_model=PaginatedResponse[CreatorClipAnalyticsItem],
     summary="Lista paginada dos clipes do criador com métricas de engajamento e retenção",
 )
 async def list_creator_analytics_clips(
@@ -83,7 +81,6 @@ async def list_creator_analytics_clips(
 
 @router.get(
     "/clips/{clip_id}/retention",
-    response_model=ClipRetentionResponse,
     summary="Retorna a curva de retenção (0 a 100%) e ponto de maior queda de um clipe do criador",
 )
 async def get_clip_retention_analytics(

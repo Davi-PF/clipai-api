@@ -8,10 +8,9 @@ import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any
 from uuid import UUID
 
-T = TypeVar("T")
 CacheParams = tuple[tuple[str, str], ...]
 CacheKey = tuple[UUID, str, CacheParams]
 _InflightKey = tuple[int, CacheKey]
@@ -110,7 +109,7 @@ class UserScopedTTLCache:
         with self._lock:
             self._store_unlocked(key, value, ttl_seconds=effective_ttl)
 
-    async def get_or_set(
+    async def get_or_set[T](
         self,
         user_id: UUID,
         endpoint: str,
@@ -217,7 +216,7 @@ class UserScopedTTLCache:
             self._inflight[inflight_key] = future
             return False, None, future, True, self._user_generations[user_id]
 
-    async def _run_leader(
+    async def _run_leader[T](
         self,
         *,
         key: CacheKey,

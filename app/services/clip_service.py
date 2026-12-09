@@ -13,7 +13,7 @@ from app.core.exceptions import AppError
 from app.core.privacy import are_friends, ensure_clip_viewable, ensure_collection_viewable
 from app.models.clip import Clip
 from app.models.user import User
-from app.repositories.clip_repository import ClipRepository
+from app.repositories.clip_repository import ClipCreateData, ClipRepository
 from app.repositories.collection_repository import CollectionRepository
 from app.repositories.game_repository import GameRepository
 from app.repositories.tag_repository import TagRepository
@@ -23,6 +23,7 @@ from app.schemas.clip import (
     ClipFavoriteResponse,
     ClipGameSummary,
     ClipLikeResponse,
+    ClipListParams,
     ClipSummaryResponse,
     ClipUpdateRequest,
     ClipViewResponse,
@@ -115,20 +116,22 @@ class ClipService:
         tech_meta["container"] = "mp4" if payload.video_mime_type == "video/mp4" else "webm"
 
         await self._clip_repo.create(
-            clip_id=clip_id,
-            slug=slug,
-            user_id=current_user.id,
-            game_id=payload.game_id,
-            title=payload.title,
-            description=payload.description,
-            privacy=payload.privacy,
-            video_object_key=video_key,
-            thumbnail_object_key=thumb_key,
-            file_size_bytes=payload.video_size_bytes,
-            duration_seconds=Decimal(str(round(payload.duration_seconds, 2))),
-            mime_type=payload.video_mime_type,
-            technical_metadata=tech_meta,
-            tags=tags,
+            ClipCreateData(
+                clip_id=clip_id,
+                slug=slug,
+                user_id=current_user.id,
+                game_id=payload.game_id,
+                title=payload.title,
+                description=payload.description,
+                privacy=payload.privacy,
+                video_object_key=video_key,
+                thumbnail_object_key=thumb_key,
+                file_size_bytes=payload.video_size_bytes,
+                duration_seconds=Decimal(str(round(payload.duration_seconds, 2))),
+                mime_type=payload.video_mime_type,
+                technical_metadata=tech_meta,
+                tags=tags,
+            )
         )
         await self._session.commit()
 
@@ -243,58 +246,47 @@ class ClipService:
 
     async def list_clips(
         self,
+        params: ClipListParams | None = None,
         *,
-        q: str | None = None,
-        game: str | None = None,
-        game_id: UUID | None = None,
-        game_slug: str | None = None,
-        tag: str | None = None,
-        author: str | None = None,
-        mine: bool = False,
-        favorited: bool = False,
-        collection_id: UUID | None = None,
-        sort: str = "recent",
-        period: str = "all",
-        page: int = 1,
-        page_size: int = 20,
         current_user: User | None = None,
     ) -> PaginatedResponse[ClipSummaryResponse]:
         """List ready clips applying search, filters, privacy, period, and interaction state."""
-        if (mine or favorited) and current_user is None:
+        resolved = params or ClipListParams()
+        if (resolved.mine or resolved.favorited) and current_user is None:
             raise AppError(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 code="INVALID_TOKEN",
                 message="Faça login para visualizar seus clipes ou favoritos.",
             )
 
-        if collection_id is not None:
-            await self._ensure_collection_readable(collection_id, current_user)
+        if resolved.collection_id is not None:
+            await self._ensure_collection_readable(resolved.collection_id, current_user)
 
         resolved_game_id, resolved_game_slug = self._resolve_game_filter(
-            game=game,
-            game_id=game_id,
-            game_slug=game_slug,
+            game=resolved.game,
+            game_id=resolved.game_id,
+            game_slug=resolved.game_slug,
         )
         current_user_id = current_user.id if current_user else None
         clips, total = await self._clip_repo.list_clips(
-            q=q,
+            q=resolved.q,
             game_id=resolved_game_id,
             game_slug=resolved_game_slug,
-            tag_slug=tag,
-            author_username=author,
-            mine=mine,
-            favorited_by_user_id=current_user.id if (favorited and current_user) else None,
-            collection_id=collection_id,
+            tag_slug=resolved.tag,
+            author_username=resolved.author,
+            mine=resolved.mine,
+            favorited_by_user_id=current_user.id if (resolved.favorited and current_user) else None,
+            collection_id=resolved.collection_id,
             current_user_id=current_user_id,
-            sort=sort,
-            period=period,
-            page=page,
-            page_size=page_size,
+            sort=resolved.sort,
+            period=resolved.period,
+            page=resolved.page,
+            page_size=resolved.page_size,
         )
         liked_ids, favorited_ids = await self._load_user_interaction_sets(clips, current_user)
         top_highlight_id: UUID | None = None
         if clips:
-            highlight_period = period if sort == "featured" else "all"
+            highlight_period = resolved.period if resolved.sort == "featured" else "all"
             top_highlight_id = await self._clip_repo.get_top_highlight_clip_id(
                 current_user_id=current_user_id,
                 period=highlight_period,
@@ -310,8 +302,8 @@ class ClipService:
                 )
                 for clip in clips
             ],
-            page=page,
-            page_size=page_size,
+            page=resolved.page,
+            page_size=resolved.page_size,
             total=total,
         )
 

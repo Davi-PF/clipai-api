@@ -29,6 +29,11 @@ if TYPE_CHECKING:
     from app.models.game import Game
     from app.models.user import User
 
+GEN_RANDOM_UUID_SQL = "gen_random_uuid()"
+CLIPS_ID_FK = "clips.id"
+PUBLIC_READY_CLIPS_WHERE = "status = 'ready' AND privacy = 'public'"
+USERS_ID_FK = "users.id"
+
 
 class Tag(Base):
     """Normalized tag entity reusable across clips."""
@@ -39,7 +44,7 @@ class Tag(Base):
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(GEN_RANDOM_UUID_SQL),
     )
     name: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     slug: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
@@ -58,7 +63,7 @@ class ClipTag(Base):
 
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     tag_id: Mapped[UUID] = mapped_column(
@@ -105,21 +110,21 @@ class Clip(TimestampMixin, Base):
         Index(
             "ix_clips_public_feed_recent",
             desc("created_at"),
-            postgresql_where=text("status = 'ready' AND privacy = 'public'"),
+            postgresql_where=text(PUBLIC_READY_CLIPS_WHERE),
         ),
         Index(
             "ix_clips_public_feed_popular",
             desc("likes_count"),
             desc("views_count"),
             desc("created_at"),
-            postgresql_where=text("status = 'ready' AND privacy = 'public'"),
+            postgresql_where=text(PUBLIC_READY_CLIPS_WHERE),
         ),
         Index("ix_clips_user_id_status_created", "user_id", "status", desc("created_at")),
         Index(
             "ix_clips_game_id_created",
             "game_id",
             desc("created_at"),
-            postgresql_where=text("status = 'ready' AND privacy = 'public'"),
+            postgresql_where=text(PUBLIC_READY_CLIPS_WHERE),
         ),
         Index(
             "ix_clips_pending_cleanup",
@@ -137,12 +142,12 @@ class Clip(TimestampMixin, Base):
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(GEN_RANDOM_UUID_SQL),
     )
     slug: Mapped[str] = mapped_column(String(32), nullable=False)
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey(USERS_ID_FK, ondelete="CASCADE"),
         nullable=False,
     )
     game_id: Mapped[UUID | None] = mapped_column(
@@ -214,12 +219,12 @@ class ClipLike(Base):
 
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey(USERS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -240,12 +245,12 @@ class ClipFavorite(Base):
 
     user_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
+        ForeignKey(USERS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -268,16 +273,16 @@ class ClipView(Base):
         PG_UUID(as_uuid=True),
         primary_key=True,
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
+        server_default=text(GEN_RANDOM_UUID_SQL),
     )
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         nullable=False,
     )
     viewer_id: Mapped[UUID | None] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
+        ForeignKey(USERS_ID_FK, ondelete="SET NULL"),
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(

@@ -1,5 +1,6 @@
 """Clips upload, discovery, and CRUD HTTP router (/api/v1/clips)."""
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
@@ -23,8 +24,7 @@ from app.schemas.clip import (
     ClipDetailResponse,
     ClipFavoriteResponse,
     ClipLikeResponse,
-    ClipPeriod,
-    ClipSortOption,
+    ClipListParams,
     ClipSummaryResponse,
     ClipUpdateRequest,
     ClipViewResponse,
@@ -79,7 +79,6 @@ def get_report_service(
 
 @router.post(
     "/upload-url",
-    response_model=UploadUrlResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Gera Presigned PUT URLs do Cloudflare R2 para upload direto",
 )
@@ -100,7 +99,6 @@ async def request_upload_url(
 
 @router.post(
     "/{clip_id}/confirm-upload",
-    response_model=ClipDetailResponse,
     summary="Confirma upload direto no R2 via HeadObject e publica o clipe",
 )
 async def confirm_clip_upload(
@@ -119,7 +117,6 @@ async def confirm_clip_upload(
 
 @router.post(
     "/{clip_id}/confirm",
-    response_model=ClipDetailResponse,
     include_in_schema=False,
 )
 async def confirm_clip_upload_alias(
@@ -152,48 +149,19 @@ async def cancel_clip_upload(
 
 @router.get(
     "",
-    response_model=PaginatedResponse[ClipSummaryResponse],
     summary="Lista e busca clipes prontos respeitando privacidade",
 )
 async def list_clips(
-    q: str | None = Query(default=None, max_length=120),
-    game: str | None = Query(default=None, max_length=120),
-    game_id: UUID | None = Query(default=None),
-    game_slug: str | None = Query(default=None, max_length=120),
-    tag: str | None = Query(default=None, max_length=30),
-    author: str | None = Query(default=None, max_length=30),
-    mine: bool = Query(default=False),
-    favorited: bool = Query(default=False),
-    collection_id: UUID | None = Query(default=None),
-    sort: ClipSortOption = Query(default="recent"),
-    period: ClipPeriod = Query(default="all"),
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=50),
+    params: Annotated[ClipListParams, Query()],
     current_user: User | None = Depends(get_optional_user),
     clip_service: ClipService = Depends(get_clip_service),
 ) -> PaginatedResponse[ClipSummaryResponse]:
     """List ready clips with search, filtering, and pagination."""
-    return await clip_service.list_clips(
-        q=q,
-        game=game,
-        game_id=game_id,
-        game_slug=game_slug,
-        tag=tag,
-        author=author,
-        mine=mine,
-        favorited=favorited,
-        collection_id=collection_id,
-        sort=sort,
-        period=period,
-        page=page,
-        page_size=page_size,
-        current_user=current_user,
-    )
+    return await clip_service.list_clips(params, current_user=current_user)
 
 
 @router.get(
     "/random",
-    response_model=ClipDetailResponse,
     summary="Retorna um clipe público aleatório pronto para reprodução",
 )
 async def get_random_clip(
@@ -212,7 +180,6 @@ async def get_random_clip(
 
 @router.get(
     "/{clip_ref}",
-    response_model=ClipDetailResponse,
     summary="Retorna detalhes completos do clipe por slug ou UUID",
 )
 async def get_clip_detail(
@@ -226,7 +193,6 @@ async def get_clip_detail(
 
 @router.patch(
     "/{clip_id}",
-    response_model=ClipDetailResponse,
     summary="Atualiza metadados, jogo, tags ou privacidade do clipe",
 )
 async def update_clip(
@@ -255,7 +221,6 @@ async def delete_clip(
 
 @router.post(
     "/{clip_id}/like",
-    response_model=ClipLikeResponse,
     summary="Curte o clipe de forma idempotente",
 )
 async def like_clip(
@@ -269,7 +234,6 @@ async def like_clip(
 
 @router.delete(
     "/{clip_id}/like",
-    response_model=ClipLikeResponse,
     summary="Remove a curtida do clipe de forma idempotente",
 )
 async def unlike_clip(
@@ -283,7 +247,6 @@ async def unlike_clip(
 
 @router.post(
     "/{clip_id}/favorite",
-    response_model=ClipFavoriteResponse,
     summary="Favorita o clipe de forma idempotente",
 )
 async def favorite_clip(
@@ -297,7 +260,6 @@ async def favorite_clip(
 
 @router.delete(
     "/{clip_id}/favorite",
-    response_model=ClipFavoriteResponse,
     summary="Remove o clipe dos favoritos de forma idempotente",
 )
 async def unfavorite_clip(
@@ -311,7 +273,6 @@ async def unfavorite_clip(
 
 @router.post(
     "/{clip_id}/views",
-    response_model=ClipViewResponse,
     summary="Incrementa atomicamente o contador de visualizações do clipe",
 )
 async def register_clip_view(
@@ -331,7 +292,6 @@ async def register_clip_view(
 
 @router.post(
     "/{clip_id}/view",
-    response_model=ClipViewResponse,
     include_in_schema=False,
 )
 async def register_clip_view_alias(
@@ -351,7 +311,6 @@ async def register_clip_view_alias(
 
 @router.post(
     "/{clip_id}/telemetry",
-    response_model=ClipTelemetryResponse,
     summary="Registra ou atualiza telemetria de retenção de visualização do clipe",
 )
 async def record_clip_telemetry(
@@ -376,7 +335,6 @@ async def record_clip_telemetry(
 
 @router.post(
     "/{clip_id}/report",
-    response_model=ClipReportCreateResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Envia uma denúncia contra um clipe pronto para análise da moderação",
 )
