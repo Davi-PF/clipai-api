@@ -9,6 +9,7 @@ Não repita `response_model` no decorator quando a rota já declara o tipo de re
 @router.get("/clips/{clip_id}", response_model=ClipResponse)
 async def get_clip(clip_id: UUID) -> ClipResponse: ...
 
+
 # Preferir
 @router.get("/clips/{clip_id}")
 async def get_clip(clip_id: UUID) -> ClipResponse: ...
@@ -20,8 +21,11 @@ Use `Annotated[..., Depends(...)]` ou type aliases reutilizáveis em `app/core/d
 # Evitar
 async def list_clips(db: AsyncSession = Depends(get_db)) -> list[ClipResponse]: ...
 
+
 # Preferir
 DbSession = Annotated[AsyncSession, Depends(get_db)]
+
+
 async def list_clips(db: DbSession) -> list[ClipResponse]: ...
 ```
 
@@ -31,10 +35,15 @@ async def list_clips(db: DbSession) -> list[ClipResponse]: ...
 ```python
 # Evitar
 T = TypeVar("T")
-async def first_item(items: list[T]) -> T: return items[0]
+
+
+async def first_item(items: list[T]) -> T:
+    return items[0]
+
 
 # Preferir
-def first_item[T](items: list[T]) -> T: return items[0]
+def first_item[T](items: list[T]) -> T:
+    return items[0]
 ```
 
 ## 4. Manutenibilidade e Segurança (`python:S1192`, `python:S107`, `pythonbugs:S2259`)
@@ -43,10 +52,14 @@ def first_item[T](items: list[T]) -> T: return items[0]
 - Valide `None` explicitamente antes de acessar atributos/métodos em valores `X | None`.
 ```python
 # Evitar
-def build(a, b, c, d, e, f, g, h): return user.email
+def build(a, b, c, d, e, f, g, h):
+    return user.email
+
 
 # Preferir
 CLIP_NOT_FOUND_MSG = "Clipe não encontrado."
+
+
 def build(payload: ClipCreateInput, user: User | None) -> str:
     if user is None:
         raise AppError(status_code=404, code="NOT_FOUND", message=CLIP_NOT_FOUND_MSG)
