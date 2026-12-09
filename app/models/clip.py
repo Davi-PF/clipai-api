@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from app.models.user import User
 
 GEN_RANDOM_UUID_SQL = "gen_random_uuid()"
+CLIPS_ID_FK = "clips.id"
 
 
 class Tag(Base):
@@ -60,7 +61,7 @@ class ClipTag(Base):
 
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     tag_id: Mapped[UUID] = mapped_column(
@@ -221,7 +222,7 @@ class ClipLike(Base):
     )
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -247,7 +248,7 @@ class ClipFavorite(Base):
     )
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         primary_key=True,
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -274,7 +275,7 @@ class ClipView(Base):
     )
     clip_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True),
-        ForeignKey("clips.id", ondelete="CASCADE"),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
         nullable=False,
     )
     viewer_id: Mapped[UUID | None] = mapped_column(
