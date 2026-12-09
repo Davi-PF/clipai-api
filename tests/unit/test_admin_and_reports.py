@@ -501,7 +501,8 @@ async def test_admin_service_overview_analytics_reports_clips_and_users(
         admin,
     )
     assert dismissed.status == "dismissed"
-    assert dismissed.reviewed_by is not None and dismissed.reviewed_by.id == admin.id
+    assert dismissed.reviewed_by is not None
+    assert dismissed.reviewed_by.id == admin.id
 
     # Resolve hide clip + cache invalidation
     cache.set(creator.id, "analytics:overview", {"cached": True})
