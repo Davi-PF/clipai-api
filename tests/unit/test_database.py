@@ -64,8 +64,9 @@ async def test_get_db_yields_session_and_rolls_back_on_error() -> None:
         yielded = await anext(generator)
         assert yielded is mock_session
 
+        err = RuntimeError("boom")
         with pytest.raises(RuntimeError, match="boom"):
-            await generator.athrow(RuntimeError("boom"))
+            await generator.athrow(err)
 
     mock_session.rollback.assert_awaited_once()
 
