@@ -335,10 +335,12 @@ async def test_admin_repository_overview_analytics_and_listings() -> None:
     clips_page, clips_total = await repo.list_clips(
         q="clutch", privacy="public", clip_status="ready"
     )
-    assert clips_total == 1 and clips_page == [clip]
+    assert clips_total == 1
+    assert clips_page == [clip]
     assert await repo.list_users() == ([], 0)
     users_page, users_total = await repo.list_users(q="owner", is_active=True)
-    assert users_total == 1 and users_page == [owner]
+    assert users_total == 1
+    assert users_page == [owner]
     assert await repo.count_clips_by_user_ids([]) == {}
     assert await repo.count_clips_by_user_ids([owner.id]) == {owner.id: 3}
     session.commit.assert_not_awaited()
