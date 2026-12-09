@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 GEN_RANDOM_UUID_SQL = "gen_random_uuid()"
 CLIPS_ID_FK = "clips.id"
+PUBLIC_READY_CLIPS_WHERE = "status = 'ready' AND privacy = 'public'"
 
 
 class Tag(Base):
@@ -108,21 +109,21 @@ class Clip(TimestampMixin, Base):
         Index(
             "ix_clips_public_feed_recent",
             desc("created_at"),
-            postgresql_where=text("status = 'ready' AND privacy = 'public'"),
+            postgresql_where=text(PUBLIC_READY_CLIPS_WHERE),
         ),
         Index(
             "ix_clips_public_feed_popular",
             desc("likes_count"),
             desc("views_count"),
             desc("created_at"),
-            postgresql_where=text("status = 'ready' AND privacy = 'public'"),
+            postgresql_where=text(PUBLIC_READY_CLIPS_WHERE),
         ),
         Index("ix_clips_user_id_status_created", "user_id", "status", desc("created_at")),
         Index(
             "ix_clips_game_id_created",
             "game_id",
             desc("created_at"),
-            postgresql_where=text("status = 'ready' AND privacy = 'public'"),
+            postgresql_where=text(PUBLIC_READY_CLIPS_WHERE),
         ),
         Index(
             "ix_clips_pending_cleanup",
