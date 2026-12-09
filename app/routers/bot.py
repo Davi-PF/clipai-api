@@ -1,5 +1,7 @@
 """Discord bot service-to-service HTTP router (/api/v1/bot)."""
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,8 +36,8 @@ def get_bot_service(
 )
 async def get_user_recent_views(
     discord_id: str,
-    limit: int = Query(default=10, ge=1, le=10),
-    bot_service: BotService = Depends(get_bot_service),
+    bot_service: Annotated[BotService, Depends(get_bot_service)],
+    limit: Annotated[int, Query(ge=1, le=10)] = 10,
 ) -> BotRecentViewsResponse:
     """Return up to 10 distinct ready clips recently watched by a linked Discord user."""
     return await bot_service.get_recent_views_by_discord_id(discord_id, limit=limit)
