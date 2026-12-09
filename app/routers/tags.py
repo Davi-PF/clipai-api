@@ -11,7 +11,6 @@ router = APIRouter(prefix="/tags", tags=["Tags"])
 
 @router.get(
     "",
-    response_model=TagListResponse,
     summary="Lista as tags mais populares ou filtradas por prefixo",
 )
 async def list_tags(
