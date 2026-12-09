@@ -27,7 +27,6 @@ def get_invite_service(
 
 @router.get(
     "/me",
-    response_model=MyInviteResponse,
     summary="Retorna o código e a URL completa de convite do usuário autenticado",
 )
 async def get_my_invite(
@@ -40,7 +39,6 @@ async def get_my_invite(
 
 @router.get(
     "/{code}",
-    response_model=InvitePreviewResponse,
     summary="Retorna preview público seguro de quem está convidando",
 )
 async def get_invite_preview(
@@ -53,7 +51,6 @@ async def get_invite_preview(
 
 @router.post(
     "/{code}/accept",
-    response_model=InviteAcceptResponse,
     summary="Aceita link de convite e cria amizade aceita automaticamente",
 )
 async def accept_invite(
