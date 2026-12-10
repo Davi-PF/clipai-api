@@ -15,6 +15,7 @@
 | `Authorization: Bearer <access_token>` | Rotas autenticadas | Token JWT de acesso (TTL: 15 minutos). |
 | `Cookie: clipai_refresh_token=<token>` | `/auth/refresh` e `/auth/logout` | Cookie `HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth`. |
 | `X-Bot-Api-Key: <bot_api_key>` | Rotas `/api/v1/bot/*` | Chave compartilhada de serviço (`BOT_API_KEY`) para o bot oficial do Discord. |
+| `X-Admin-Step-Up: <step_up_token>` | Rotas `/api/v1/admin/*` (exceto `/step-up`) | JWT assinado de curta duração (TTL: 30 segundos, `purpose: "admin_step_up"`) emitido após verificação 2FA TOTP do administrador. |
 
 ### 1.2. Envelope Padronizado de Paginação
 Todas as rotas de listagem aceitam os query params `page` (default: `1`, mín: `1`) e `page_size` (default: `20`, mín: `1`, máx: `50`) e retornam:
@@ -62,6 +63,9 @@ Qualquer resposta com status `4xx` ou `5xx` segue estritamente este contrato:
 | `401` | `INVALID_TOKEN` | `"Token de autenticação inválido ou revogado."` |
 | `403` | `EMAIL_NOT_VERIFIED` | `"Confirme seu endereço de e-mail antes de realizar esta ação."` |
 | `403` | `FORBIDDEN` | `"Você não tem permissão para acessar ou alterar este recurso."` |
+| `403` | `ADMIN_2FA_NOT_ENABLED` | `"Ative o 2FA na sua conta antes de aceder ao painel administrativo."` |
+| `403` | `INVALID_ADMIN_2FA_CODE` | `"Código 2FA inválido ou expirado."` |
+| `403` | `ADMIN_STEP_UP_REQUIRED` | `"Verificação 2FA obrigatória ou sessão administrativa expirada."` (ou `"Sessão administrativa expirada."` em `/admin/step-up/refresh`) |
 | `404` | `RESOURCE_NOT_FOUND` | `"O recurso solicitado não foi encontrado."` |
 | `409` | `CONFLICT` | `"Já existe um registro com os dados informados."` |
 | `409` | `COLLECTION_LIMIT_REACHED` | `"Você atingiu o limite máximo de 20 coleções."` |
@@ -1641,9 +1645,58 @@ Aceita um link de convite e estabelece diretamente amizade com `status = "accept
 
 Todas as rotas sob `/api/v1/admin` exigem autenticação Bearer JWT com `is_active = true` e `is_admin = true` (`Depends(get_admin_user)`). Usuários autenticados sem permissão administrativa recebem HTTP `403 FORBIDDEN` (`"Acesso restrito a administradores."`).
 
+Além disso, todas as rotas administrativas **exceto** `POST /api/v1/admin/step-up` e `POST /api/v1/admin/step-up/refresh` são protegidas por verificação 2FA *step-up* (`Depends(require_admin_step_up)`), exigindo o cabeçalho `X-Admin-Step-Up: <step_up_token>` (JWT assinado com `purpose = "admin_step_up"`, `sub = str(user.id)` e TTL estrito de **30 segundos**). Quando o cabeçalho estiver ausente, inválido, expirado ou pertencer a outro usuário, a API responde com HTTP `403 ADMIN_STEP_UP_REQUIRED` (`"Verificação 2FA obrigatória ou sessão administrativa expirada."`).
+
+> **Nota sobre CORS:** O cabeçalho `X-Admin-Step-Up` está explicitamente liberado em `allow_headers` no `CORSMiddleware` para permitir requisições *preflight* (`OPTIONS`) do `clipai-web`.
+
+### 13.0.1. `POST /api/v1/admin/step-up`
+Valida um código TOTP de 6 dígitos (PyOTP) da conta administrativa autenticada e emite um JWT *step-up* válido por **30 segundos** para uso no cabeçalho `X-Admin-Step-Up`.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`); isento de `X-Admin-Step-Up`
+- **Request Body:**
+```json
+{
+  "code": "123456"
+}
+```
+- **Response `200 OK` (`AdminStepUpResponse` — `camelCase`):**
+```json
+{
+  "stepUpToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "expiresInSeconds": 30,
+  "expiresAt": "2026-12-09T17:26:05Z"
+}
+```
+- **Erros:**
+  - `401 INVALID_TOKEN` (usuário não autenticado)
+  - `403 FORBIDDEN` (`"Acesso restrito a administradores."`)
+  - `403 ADMIN_2FA_NOT_ENABLED` (`"Ative o 2FA na sua conta antes de aceder ao painel administrativo."`)
+  - `403 INVALID_ADMIN_2FA_CODE` (`"Código 2FA inválido ou expirado."`)
+  - `422 VALIDATION_ERROR` (`code` fora do formato numérico de 6 dígitos)
+
+---
+
+### 13.0.2. `POST /api/v1/admin/step-up/refresh`
+Valida o JWT atual enviado no cabeçalho `X-Admin-Step-Up` (assinatura, `purpose == "admin_step_up"`, `sub == str(user.id)` e `exp > now`) e emite um novo `stepUpToken` renovado por mais **30 segundos**.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`; isento de `require_admin_step_up`
+- **Request Body:** Nenhum
+- **Response `200 OK` (`AdminStepUpResponse` — `camelCase`):**
+```json
+{
+  "stepUpToken": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+  "expiresInSeconds": 30,
+  "expiresAt": "2026-12-09T17:26:35Z"
+}
+```
+- **Erros:**
+  - `401 INVALID_TOKEN` (usuário não autenticado)
+  - `403 FORBIDDEN` (`"Acesso restrito a administradores."`)
+  - `403 ADMIN_STEP_UP_REQUIRED` (`"Sessão administrativa expirada."`)
+
+---
+
 ### 13.1. `GET /api/v1/admin/overview`
 Retorna KPIs consolidados da plataforma em tempo real para o dashboard administrativo.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Response `200 OK` (`AdminOverviewResponse`):**
 ```json
 {
@@ -1678,7 +1731,7 @@ Retorna KPIs consolidados da plataforma em tempo real para o dashboard administr
 
 ### 13.2. `GET /api/v1/admin/analytics`
 Retorna métricas globais da plataforma no período selecionado, série diária contínua, ranking por jogo e top 10 criadores.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Query Params:** `period` (`7d` | `30d` | `90d` | `all`, default: `30d`)
 - **Response `200 OK` (`AdminAnalyticsResponse`):**
 ```json
@@ -1728,7 +1781,7 @@ Retorna métricas globais da plataforma no período selecionado, série diária 
 
 ### 13.3. `GET /api/v1/admin/reports`
 Lista paginada da fila de denúncias com snapshots preservados, dados atuais do clipe (quando ainda existir), denunciante e revisor.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Query Params:**
   - `status` (`pending` | `resolved` | `dismissed` | `all`, default: `pending`)
   - `page` (default: `1`), `page_size` (default: `20`, máx: `50`)
@@ -1782,7 +1835,7 @@ Lista paginada da fila de denúncias com snapshots preservados, dados atuais do 
 
 ### 13.4. `PATCH /api/v1/admin/reports/{report_id}`
 Julga uma denúncia pendente aplicando a ação de moderação solicitada.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Request Body:**
 ```json
 {
@@ -1795,13 +1848,13 @@ Julga uma denúncia pendente aplicando a ação de moderação solicitada.
 > - `"resolve_hide_clip"`: altera `clip.privacy = "unlisted"` (se existir) e marca esta e demais denúncias `pending` do mesmo clipe como `resolved`.
 > - `"resolve_delete_clip"`: marca esta e demais denúncias `pending` do mesmo clipe como `resolved`, exclui o clipe do banco e remove vídeo e thumbnail do Cloudflare R2.
 - **Response `200 OK`:** `AdminReportItemResponse` atualizado.
-- **Erros:** `400 BAD_REQUEST` (denúncia já analisada), `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`.
+- **Erros:** `400 BAD_REQUEST` (denúncia já analisada), `403 FORBIDDEN`, `403 ADMIN_STEP_UP_REQUIRED`, `404 RESOURCE_NOT_FOUND`.
 
 ---
 
 ### 13.5. `GET /api/v1/admin/clips`
 Lista paginada global de clipes (todos os status e privacidades) com contagem de denúncias pendentes.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Query Params:** `q` (opcional), `privacy` (`public` | `friends` | `unlisted`), `status` (`pending_upload` | `ready` | `failed`), `page`, `page_size`
 - **Response `200 OK` (`PaginatedResponse[AdminClipItemResponse]`):**
 ```json
@@ -1847,7 +1900,7 @@ Lista paginada global de clipes (todos os status e privacidades) com contagem de
 
 ### 13.6. `PATCH /api/v1/admin/clips/{clip_id}/privacy`
 Altera forçadamente a privacidade de qualquer clipe pela moderação.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Request Body:**
 ```json
 {
@@ -1855,21 +1908,21 @@ Altera forçadamente a privacidade de qualquer clipe pela moderação.
 }
 ```
 - **Response `200 OK`:** `AdminClipItemResponse` atualizado.
-- **Erros:** `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`.
+- **Erros:** `403 FORBIDDEN`, `403 ADMIN_STEP_UP_REQUIRED`, `404 RESOURCE_NOT_FOUND`.
 
 ---
 
 ### 13.7. `DELETE /api/v1/admin/clips/{clip_id}`
 Exclui definitivamente o clipe do banco de dados, marca denúncias pendentes associadas como `resolved` e remove os arquivos de vídeo e thumbnail do Cloudflare R2.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Response `204 No Content`**
-- **Erros:** `403 FORBIDDEN`, `404 RESOURCE_NOT_FOUND`.
+- **Erros:** `403 FORBIDDEN`, `403 ADMIN_STEP_UP_REQUIRED`, `404 RESOURCE_NOT_FOUND`.
 
 ---
 
 ### 13.8. `GET /api/v1/admin/users`
 Lista paginada global de contas de usuários com busca por `username`, `display_name` ou `email`, filtro por `is_active` e contagens de clipes e denúncias.
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Query Params:** `q` (opcional), `is_active` (`boolean`, opcional), `page`, `page_size`
 - **Response `200 OK` (`PaginatedResponse[AdminUserItemResponse]`):**
 ```json
@@ -1903,7 +1956,7 @@ Lista paginada global de contas de usuários com busca por `username`, `display_
 
 ### 13.9. `PATCH /api/v1/admin/users/{user_id}/status`
 Suspende (`is_active: false`) ou reativa (`is_active: true`) uma conta de usuário. Ao suspender, revoga imediatamente todos os `refresh_tokens` ativos desse usuário. Impede auto-suspensão (`400 BAD_REQUEST`) e suspensão de outro administrador (`403 FORBIDDEN`).
-- **Auth:** Bearer JWT obrigatório (`is_admin = true`)
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
 - **Request Body:**
 ```json
 {
@@ -1911,7 +1964,7 @@ Suspende (`is_active: false`) ou reativa (`is_active: true`) uma conta de usuár
 }
 ```
 - **Response `200 OK`:** `AdminUserItemResponse` atualizado.
-- **Erros:** `400 BAD_REQUEST` (auto-suspensão), `403 FORBIDDEN` (tentativa de suspender outro admin), `404 RESOURCE_NOT_FOUND`.
+- **Erros:** `400 BAD_REQUEST` (auto-suspensão), `403 FORBIDDEN` (tentativa de suspender outro admin), `403 ADMIN_STEP_UP_REQUIRED`, `404 RESOURCE_NOT_FOUND`.
 
 ---
 

@@ -7,8 +7,17 @@ from fastapi import status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cache import UserScopedTTLCache, analytics_cache
+from app.core.config import Settings, get_settings
 from app.core.database import check_database_connection
 from app.core.exceptions import AppError
+from app.core.security import (
+    ADMIN_STEP_UP_REQUIRED_CODE,
+    ADMIN_STEP_UP_TTL_SECONDS,
+    create_admin_step_up_token,
+    decode_admin_step_up_token,
+    decrypt_totp_secret,
+    verify_totp_code,
+)
 from app.models.clip import Clip
 from app.models.report import ClipReport
 from app.models.user import User
@@ -30,6 +39,8 @@ from app.schemas.admin import (
     AdminReportItemResponse,
     AdminReportReviewRequest,
     AdminReportStatusFilter,
+    AdminStepUpRequest,
+    AdminStepUpResponse,
     AdminSystemOverview,
     AdminTopCreatorItem,
     AdminUserBrief,
@@ -89,16 +100,92 @@ class AdminService:
         *,
         public_base_url: str | None = None,
         cache: UserScopedTTLCache | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self._session = session
         self._storage = storage_service
         self._public_base_url = public_base_url
         self._cache = cache or analytics_cache
+        self._settings = settings
         self._admin_repo = AdminRepository(session)
         self._report_repo = ReportRepository(session)
         self._clip_repo = ClipRepository(session)
         self._user_repo = UserRepository(session)
         self._refresh_token_repo = RefreshTokenRepository(session)
+
+    def verify_step_up(
+        self,
+        admin_user: User,
+        payload: AdminStepUpRequest,
+        *,
+        settings: Settings | None = None,
+        now: datetime | None = None,
+    ) -> AdminStepUpResponse:
+        """Verify an admin user's TOTP code and issue a 30-second step-up JWT."""
+        resolved_settings = settings or self._settings or get_settings()
+
+        if not admin_user.is_2fa_enabled or not admin_user.totp_secret_encrypted:
+            raise AppError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="ADMIN_2FA_NOT_ENABLED",
+                message="Ative o 2FA na sua conta antes de aceder ao painel administrativo.",
+            )
+
+        secret = decrypt_totp_secret(admin_user.totp_secret_encrypted, resolved_settings)
+        if not verify_totp_code(secret, payload.code):
+            raise AppError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code="INVALID_ADMIN_2FA_CODE",
+                message="Código 2FA inválido ou expirado.",
+            )
+
+        token, expires_at = create_admin_step_up_token(
+            admin_user.id,
+            resolved_settings,
+            now=now,
+        )
+        return AdminStepUpResponse(
+            step_up_token=token,
+            expires_in_seconds=ADMIN_STEP_UP_TTL_SECONDS,
+            expires_at=expires_at,
+        )
+
+    def refresh_step_up(
+        self,
+        admin_user: User,
+        raw_step_up_token: str | None,
+        *,
+        settings: Settings | None = None,
+        now: datetime | None = None,
+    ) -> AdminStepUpResponse:
+        """Validate an active X-Admin-Step-Up JWT and issue a renewed 30-second token."""
+        resolved_settings = settings or self._settings or get_settings()
+        expired_message = "Sessão administrativa expirada."
+
+        if not raw_step_up_token:
+            raise AppError(
+                status_code=status.HTTP_403_FORBIDDEN,
+                code=ADMIN_STEP_UP_REQUIRED_CODE,
+                message=expired_message,
+            )
+
+        decode_admin_step_up_token(
+            raw_step_up_token,
+            expected_user_id=admin_user.id,
+            settings=resolved_settings,
+            error_message=expired_message,
+        )
+
+        token, expires_at = create_admin_step_up_token(
+            admin_user.id,
+            resolved_settings,
+            now=now,
+        )
+        return AdminStepUpResponse(
+            step_up_token=token,
+            expires_in_seconds=ADMIN_STEP_UP_TTL_SECONDS,
+            expires_at=expires_at,
+        )
 
     async def get_overview(self, *, now: datetime | None = None) -> AdminOverviewResponse:
         """Return live platform KPIs across users, clips, moderation queue, and system health."""

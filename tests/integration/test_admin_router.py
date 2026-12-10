@@ -8,6 +8,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
+import jwt
+import pyotp
 import pytest
 from fastapi import status
 from httpx import ASGITransport, AsyncClient
@@ -15,7 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.database import get_db
-from app.core.security import create_access_token
+from app.core.security import (
+    create_access_token,
+    create_admin_step_up_token,
+    encrypt_totp_secret,
+    generate_totp_secret,
+)
 from app.main import create_app
 from app.models.clip import Clip
 from app.models.game import Game
@@ -361,6 +368,7 @@ def admin_test_env(
     store = _AdminStore()
     now = datetime.now(UTC)
 
+    admin_totp_secret = generate_totp_secret()
     admin = User(
         id=uuid4(),
         username="admin_master",
@@ -371,6 +379,7 @@ def admin_test_env(
         is_active=True,
         is_admin=True,
         is_2fa_enabled=True,
+        totp_secret_encrypted=encrypt_totp_secret(admin_totp_secret, test_settings),
         created_at=now - timedelta(days=10),
         updated_at=now,
     )
@@ -531,18 +540,29 @@ def admin_test_env(
     def _headers(user: User) -> dict[str, str]:
         return {"Authorization": f"Bearer {create_access_token(user.id, test_settings)}"}
 
+    def _admin_step_up_headers(user: User) -> dict[str, str]:
+        step_up_token, _ = create_admin_step_up_token(user.id, test_settings)
+        return {
+            **_headers(user),
+            "X-Admin-Step-Up": step_up_token,
+        }
+
     return {
         "app": application,
+        "settings": test_settings,
         "store": store,
         "storage": storage_mock,
         "admin": admin,
+        "admin_totp_secret": admin_totp_secret,
         "second_admin": second_admin,
         "creator": creator,
         "reporter": reporter,
         "clip_1": clip_1,
         "clip_2": clip_2,
         "clip_pending": clip_pending,
-        "admin_headers": _headers(admin),
+        "admin_headers": _admin_step_up_headers(admin),
+        "admin_bearer_headers": _headers(admin),
+        "second_admin_bearer_headers": _headers(second_admin),
         "creator_headers": _headers(creator),
         "reporter_headers": _headers(reporter),
         "unverified_headers": _headers(unverified),
@@ -845,3 +865,203 @@ async def test_admin_overview_analytics_clips_and_user_suspension(
         assert react_resp.json()["is_active"] is True
         restored = await client.get("/api/v1/users/me", headers=creator_headers)
         assert restored.status_code == 200
+
+
+async def test_admin_step_up_issuance_refresh_expiration_and_cors(
+    admin_test_env: dict[str, Any],
+) -> None:
+    """Verify CORS preflight, 2FA step-up issuance, 30s TTL guard, and refresh lifecycle."""
+    app = admin_test_env["app"]
+    settings: Settings = admin_test_env["settings"]
+    admin: User = admin_test_env["admin"]
+    second_admin: User = admin_test_env["second_admin"]
+    creator: User = admin_test_env["creator"]
+    clip_1: Clip = admin_test_env["clip_1"]
+    admin_totp_secret: str = admin_test_env["admin_totp_secret"]
+    admin_bearer_headers = admin_test_env["admin_bearer_headers"]
+    second_admin_bearer_headers = admin_test_env["second_admin_bearer_headers"]
+    creator_headers = admin_test_env["creator_headers"]
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 1. CORS preflight explicitly allows X-Admin-Step-Up
+        preflight = await client.options(
+            "/api/v1/admin/overview",
+            headers={
+                "Origin": "http://localhost:3000",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "Authorization, X-Admin-Step-Up",
+            },
+        )
+        assert preflight.status_code == status.HTTP_200_OK
+        allowed_headers = preflight.headers.get("access-control-allow-headers", "")
+        assert "x-admin-step-up" in allowed_headers.lower()
+
+        # 2. POST /api/v1/admin/step-up guards: anonymous (401), non-admin (403), invalid body (422)
+        anon_step_up = await client.post("/api/v1/admin/step-up", json={"code": "123456"})
+        assert anon_step_up.status_code == status.HTTP_401_UNAUTHORIZED
+
+        non_admin_step_up = await client.post(
+            "/api/v1/admin/step-up",
+            headers=creator_headers,
+            json={"code": "123456"},
+        )
+        assert non_admin_step_up.status_code == status.HTTP_403_FORBIDDEN
+        assert non_admin_step_up.json()["error"]["code"] == "FORBIDDEN"
+
+        bad_format = await client.post(
+            "/api/v1/admin/step-up",
+            headers=admin_bearer_headers,
+            json={"code": "12ab"},
+        )
+        assert bad_format.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        # 3. Admin without 2FA enabled -> 403 ADMIN_2FA_NOT_ENABLED
+        no_2fa = await client.post(
+            "/api/v1/admin/step-up",
+            headers=second_admin_bearer_headers,
+            json={"code": "123456"},
+        )
+        assert no_2fa.status_code == status.HTTP_403_FORBIDDEN
+        assert no_2fa.json()["error"]["code"] == "ADMIN_2FA_NOT_ENABLED"
+        assert (
+            no_2fa.json()["error"]["message"]
+            == "Ative o 2FA na sua conta antes de aceder ao painel administrativo."
+        )
+
+        # 4. Admin with invalid TOTP code -> 403 INVALID_ADMIN_2FA_CODE
+        valid_totp = pyotp.TOTP(admin_totp_secret).now()
+        wrong_totp = "000000" if valid_totp != "000000" else "999999"
+        invalid_code_resp = await client.post(
+            "/api/v1/admin/step-up",
+            headers=admin_bearer_headers,
+            json={"code": wrong_totp},
+        )
+        assert invalid_code_resp.status_code == status.HTTP_403_FORBIDDEN
+        assert invalid_code_resp.json()["error"]["code"] == "INVALID_ADMIN_2FA_CODE"
+        assert invalid_code_resp.json()["error"]["message"] == "Código 2FA inválido ou expirado."
+
+        # 5. Protected /api/v1/admin/* routes reject missing X-Admin-Step-Up (403)
+        protected_checks = [
+            ("GET", "/api/v1/admin/overview", None),
+            ("GET", "/api/v1/admin/analytics", None),
+            ("GET", "/api/v1/admin/reports", None),
+            ("PATCH", f"/api/v1/admin/reports/{uuid4()}", {"action": "dismiss"}),
+            ("GET", "/api/v1/admin/clips", None),
+            ("PATCH", f"/api/v1/admin/clips/{clip_1.id}/privacy", {"privacy": "unlisted"}),
+            ("DELETE", f"/api/v1/admin/clips/{clip_1.id}", None),
+            ("GET", "/api/v1/admin/users", None),
+            ("PATCH", f"/api/v1/admin/users/{creator.id}/status", {"is_active": False}),
+        ]
+        for method, path, body in protected_checks:
+            blocked = await client.request(method, path, headers=admin_bearer_headers, json=body)
+            assert blocked.status_code == status.HTTP_403_FORBIDDEN
+            assert blocked.json()["error"]["code"] == "ADMIN_STEP_UP_REQUIRED"
+            assert (
+                blocked.json()["error"]["message"]
+                == "Verificação 2FA obrigatória ou sessão administrativa expirada."
+            )
+
+        # 6. Valid PyOTP code issues camelCase 30s step-up JWT
+        step_up_resp = await client.post(
+            "/api/v1/admin/step-up",
+            headers=admin_bearer_headers,
+            json={"code": valid_totp},
+        )
+        assert step_up_resp.status_code == status.HTTP_200_OK
+        step_up_body = step_up_resp.json()
+        assert set(step_up_body.keys()) == {"stepUpToken", "expiresInSeconds", "expiresAt"}
+        assert step_up_body["expiresInSeconds"] == 30
+        expires_at = datetime.fromisoformat(step_up_body["expiresAt"])
+        assert expires_at.tzinfo is not None
+
+        decoded = jwt.decode(
+            step_up_body["stepUpToken"],
+            settings.jwt_secret_key.get_secret_value(),
+            algorithms=[settings.jwt_algorithm],
+        )
+        assert decoded["sub"] == str(admin.id)
+        assert decoded["purpose"] == "admin_step_up"
+        assert decoded["exp"] - decoded["iat"] == 30
+
+        # Valid X-Admin-Step-Up unlocks protected admin routes
+        unlocked = await client.get(
+            "/api/v1/admin/overview",
+            headers={**admin_bearer_headers, "X-Admin-Step-Up": step_up_body["stepUpToken"]},
+        )
+        assert unlocked.status_code == status.HTTP_200_OK
+
+        # 7. Token with sub of another user is rejected on protected routes
+        other_admin_token, _ = create_admin_step_up_token(second_admin.id, settings)
+        wrong_sub_resp = await client.get(
+            "/api/v1/admin/overview",
+            headers={**admin_bearer_headers, "X-Admin-Step-Up": other_admin_token},
+        )
+        assert wrong_sub_resp.status_code == status.HTTP_403_FORBIDDEN
+        assert wrong_sub_resp.json()["error"]["code"] == "ADMIN_STEP_UP_REQUIRED"
+
+        # 8. Expired token (after 30s) is rejected on protected routes
+        expired_token, _ = create_admin_step_up_token(
+            admin.id,
+            settings,
+            now=datetime.now(UTC) - timedelta(seconds=31),
+        )
+        expired_route_resp = await client.get(
+            "/api/v1/admin/overview",
+            headers={**admin_bearer_headers, "X-Admin-Step-Up": expired_token},
+        )
+        assert expired_route_resp.status_code == status.HTTP_403_FORBIDDEN
+        assert expired_route_resp.json()["error"]["code"] == "ADMIN_STEP_UP_REQUIRED"
+
+        # 9. POST /api/v1/admin/step-up/refresh guards and 30s renewal
+        anon_refresh = await client.post("/api/v1/admin/step-up/refresh")
+        assert anon_refresh.status_code == status.HTTP_401_UNAUTHORIZED
+
+        non_admin_refresh = await client.post(
+            "/api/v1/admin/step-up/refresh",
+            headers=creator_headers,
+        )
+        assert non_admin_refresh.status_code == status.HTTP_403_FORBIDDEN
+        assert non_admin_refresh.json()["error"]["code"] == "FORBIDDEN"
+
+        refresh_missing = await client.post(
+            "/api/v1/admin/step-up/refresh",
+            headers=admin_bearer_headers,
+        )
+        assert refresh_missing.status_code == status.HTTP_403_FORBIDDEN
+        assert refresh_missing.json()["error"]["code"] == "ADMIN_STEP_UP_REQUIRED"
+        assert refresh_missing.json()["error"]["message"] == "Sessão administrativa expirada."
+
+        refresh_expired = await client.post(
+            "/api/v1/admin/step-up/refresh",
+            headers={**admin_bearer_headers, "X-Admin-Step-Up": expired_token},
+        )
+        assert refresh_expired.status_code == status.HTTP_403_FORBIDDEN
+        assert refresh_expired.json()["error"]["code"] == "ADMIN_STEP_UP_REQUIRED"
+        assert refresh_expired.json()["error"]["message"] == "Sessão administrativa expirada."
+
+        refresh_wrong_sub = await client.post(
+            "/api/v1/admin/step-up/refresh",
+            headers={**admin_bearer_headers, "X-Admin-Step-Up": other_admin_token},
+        )
+        assert refresh_wrong_sub.status_code == status.HTTP_403_FORBIDDEN
+        assert refresh_wrong_sub.json()["error"]["code"] == "ADMIN_STEP_UP_REQUIRED"
+
+        refresh_ok = await client.post(
+            "/api/v1/admin/step-up/refresh",
+            headers={**admin_bearer_headers, "X-Admin-Step-Up": step_up_body["stepUpToken"]},
+        )
+        assert refresh_ok.status_code == status.HTTP_200_OK
+        refreshed_body = refresh_ok.json()
+        assert set(refreshed_body.keys()) == {"stepUpToken", "expiresInSeconds", "expiresAt"}
+        assert refreshed_body["expiresInSeconds"] == 30
+        assert refreshed_body["stepUpToken"] != step_up_body["stepUpToken"]
+
+        # Renewed token works on protected admin routes
+        after_refresh = await client.get(
+            "/api/v1/admin/overview",
+            headers={**admin_bearer_headers, "X-Admin-Step-Up": refreshed_body["stepUpToken"]},
+        )
+        assert after_refresh.status_code == status.HTTP_200_OK
