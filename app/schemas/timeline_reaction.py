@@ -5,8 +5,19 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-ALLOWED_TIMELINE_EMOJIS: tuple[str, ...] = ("🔥", "💀", "😂", "🎯")
-TimelineReactionEmoji = Literal["🔥", "💀", "😂", "🎯"]
+ALLOWED_TIMELINE_EMOJIS: tuple[str, ...] = (
+    "🔥",
+    "💀",
+    "😂",
+    "🎯",
+    "🤯",
+    "👏",
+    "👑",
+    "😱",
+    "😭",
+    "💯",
+)
+TimelineReactionEmoji = Literal["🔥", "💀", "😂", "🎯", "🤯", "👏", "👑", "😱", "😭", "💯"]
 TIMESTAMP_SECONDS_ALIAS = "timestampSeconds"
 
 

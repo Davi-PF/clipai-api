@@ -50,7 +50,7 @@ def upgrade() -> None:
                 name=op.f("ck_clip_timeline_reactions_timestamp_seconds_non_negative"),
             ),
             sa.CheckConstraint(
-                "emoji IN ('🔥', '💀', '😂', '🎯')",
+                "emoji IN ('🔥', '💀', '😂', '🎯', '🤯', '👏', '👑', '😱', '😭', '💯')",
                 name=op.f("ck_clip_timeline_reactions_emoji_valid"),
             ),
             sa.ForeignKeyConstraint(

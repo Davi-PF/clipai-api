@@ -310,7 +310,7 @@ class ClipTimelineReaction(Base):
             name="timestamp_seconds_non_negative",
         ),
         CheckConstraint(
-            "emoji IN ('🔥', '💀', '😂', '🎯')",
+            "emoji IN ('🔥', '💀', '😂', '🎯', '🤯', '👏', '👑', '😱', '😭', '💯')",
             name="emoji_valid",
         ),
         Index("ix_clip_timeline_reactions_clip_id", "clip_id"),
