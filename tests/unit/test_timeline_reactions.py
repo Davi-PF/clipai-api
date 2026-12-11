@@ -77,7 +77,11 @@ def _make_clip(
 
 def test_timeline_reaction_schemas_validation_and_camel_case_serialization() -> None:
     """Validate allowed emojis, non-negative timestamps, and camelCase response aliases."""
-    for emoji in ALLOWED_TIMELINE_EMOJIS:
+    expected_emojis = ("🔥", "💀", "😂", "🎯", "🤯", "👏", "👑", "😱", "😭", "💯")
+    assert expected_emojis == ALLOWED_TIMELINE_EMOJIS
+    assert len(ALLOWED_TIMELINE_EMOJIS) == 10
+
+    for emoji in expected_emojis:
         parsed = ClipTimelineReactionToggleRequest.model_validate(
             {"timestampSeconds": 0, "emoji": emoji}
         )
@@ -87,6 +91,7 @@ def test_timeline_reaction_schemas_validation_and_camel_case_serialization() -> 
     for invalid_payload in (
         {"timestampSeconds": -1, "emoji": "🔥"},
         {"timestampSeconds": 5, "emoji": "👍"},
+        {"timestampSeconds": 5, "emoji": "🚀"},
         {"timestampSeconds": 5, "emoji": "fire"},
         {"timestampSeconds": 5, "emoji": ""},
         {"timestampSeconds": 1.5, "emoji": "🎯"},
@@ -270,16 +275,18 @@ async def test_timeline_reaction_service_guards_duration_toggle_and_listing(
     assert removed_resp.active is False
     assert removed_resp.count == 0
 
-    # 5. Aggregated listing sums totalCount and propagates userReacted
+    # 5. Aggregated listing sums totalCount and propagates userReacted (including expanded emojis)
     service._clip_repo.get_by_id.return_value = clip
     service._reaction_repo.list_aggregated.return_value = [
-        TimelineReactionBucket(timestamp_seconds=5, emoji="😂", count=2, user_reacted=False),
+        TimelineReactionBucket(timestamp_seconds=5, emoji="🤯", count=2, user_reacted=False),
         TimelineReactionBucket(timestamp_seconds=12, emoji="🔥", count=5, user_reacted=True),
-        TimelineReactionBucket(timestamp_seconds=12, emoji="💀", count=1, user_reacted=False),
+        TimelineReactionBucket(timestamp_seconds=12, emoji="💯", count=1, user_reacted=False),
     ]
     listed = await service.list_reactions(clip.id, current_user=viewer)
     assert listed.clip_id == clip.id
     assert listed.total_count == 8
     assert len(listed.items) == 3
+    assert listed.items[0].emoji == "🤯"
     assert listed.items[1].timestamp_seconds == 12
     assert listed.items[1].user_reacted is True
+    assert listed.items[2].emoji == "💯"

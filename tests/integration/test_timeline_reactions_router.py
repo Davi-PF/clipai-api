@@ -459,3 +459,37 @@ async def test_timeline_reactions_creation_toggle_validation_and_aggregation(
         )
         assert friend_post.status_code == status.HTTP_200_OK
         assert friend_post.json()["active"] is True
+
+        # 8. Expanded 6 social/gaming emojis are accepted, aggregated, and toggled cleanly
+        expanded_emojis = ("🤯", "👏", "👑", "😱", "😭", "💯")
+        for idx, emoji in enumerate(expanded_emojis, start=1):
+            resp = await client.post(
+                f"/api/v1/clips/{friends_clip.id}/timeline-reactions",
+                headers=friend_headers,
+                json={"timestampSeconds": idx, "emoji": emoji},
+            )
+            assert resp.status_code == status.HTTP_200_OK
+            assert resp.json() == {
+                "active": True,
+                "timestampSeconds": idx,
+                "emoji": emoji,
+                "count": 1,
+            }
+
+        friends_list = await client.get(
+            f"/api/v1/clips/{friends_clip.id}/timeline-reactions",
+            headers=friend_headers,
+        )
+        assert friends_list.status_code == status.HTTP_200_OK
+        assert friends_list.json()["totalCount"] == 7
+        returned_emojis = {item["emoji"] for item in friends_list.json()["items"]}
+        assert set(expanded_emojis).issubset(returned_emojis)
+
+        # Disallowed emoji outside the 10-emoji whitelist still fails with 422
+        rejected_emoji = await client.post(
+            f"/api/v1/clips/{friends_clip.id}/timeline-reactions",
+            headers=friend_headers,
+            json={"timestampSeconds": 2, "emoji": "🚀"},
+        )
+        assert rejected_emoji.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert rejected_emoji.json()["error"]["code"] == "VALIDATION_ERROR"
