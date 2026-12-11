@@ -1111,6 +1111,58 @@ Registra uma denúncia contra um clipe pronto (`status = 'ready'`). Impede auto-
 
 ---
 
+### 7.11. Reações na Timeline (`/api/v1/clips/{clip_id}/timeline-reactions`)
+Permite consultar e alternar (toggle) reações rápidas por segundo na timeline de um clipe pronto (`status = 'ready'`, estilo SoundCloud), aceitando exclusivamente os emojis permitidos `("🔥", "💀", "😂", "🎯")`.
+
+#### 7.11.1. `GET /api/v1/clips/{clip_id}/timeline-reactions`
+Retorna as reações agregadas por `(timestampSeconds, emoji)`, ordenadas por `timestampSeconds` ascendente e `count` descendente. Quando autenticado via Bearer JWT válido, preenche `userReacted` para cada item.
+- **Auth:** Opcional (Bearer JWT preenche `userReacted`; respeita privacidade `friends` do clipe)
+- **Response `200 OK` (`ClipTimelineReactionsListResponse` — `camelCase`):**
+```json
+{
+  "clipId": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+  "totalCount": 14,
+  "items": [
+    {
+      "timestampSeconds": 12,
+      "emoji": "🔥",
+      "count": 5,
+      "userReacted": true
+    },
+    {
+      "timestampSeconds": 12,
+      "emoji": "💀",
+      "count": 2,
+      "userReacted": false
+    }
+  ]
+}
+```
+- **Erros:** `403 FORBIDDEN` (clipe restrito a amigos sem acesso), `404 RESOURCE_NOT_FOUND` (clipe inexistente ou não pronto).
+
+#### 7.11.2. `POST /api/v1/clips/{clip_id}/timeline-reactions`
+Realiza toggle atômico da reação do usuário autenticado em `(clip_id, timestamp_seconds, emoji)`: se já existir, remove (`active: false`); caso contrário, cria (`active: true`). Rejeita `timestampSeconds < 0`, emojis fora de `("🔥", "💀", "😂", "🎯")` e `timestampSeconds > ceil(duration_seconds)` com HTTP `422`.
+- **Auth:** Bearer JWT obrigatório
+- **Request Body (`camelCase`):**
+```json
+{
+  "timestampSeconds": 12,
+  "emoji": "🔥"
+}
+```
+- **Response `200 OK` (`ClipTimelineReactionToggleResponse` — `camelCase`):**
+```json
+{
+  "active": true,
+  "timestampSeconds": 12,
+  "emoji": "🔥",
+  "count": 6
+}
+```
+- **Erros:** `401 INVALID_TOKEN` (usuário não autenticado), `403 FORBIDDEN` (clipe restrito a amigos sem acesso), `404 RESOURCE_NOT_FOUND` (clipe inexistente ou não pronto), `422 VALIDATION_ERROR` (emoji inválido, `timestampSeconds` negativo ou acima de `ceil(duration_seconds)`).
+
+---
+
 ## 8. Endpoints — Coleções (`/api/v1/collections`)
 
 > **Regra de Privacidade em Dois Níveis (Teto Global / Master Switch):**
