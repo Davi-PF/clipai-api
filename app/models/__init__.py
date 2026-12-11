@@ -1,7 +1,7 @@
 """SQLAlchemy 2.0 ORM models package (imported by Alembic env.py)."""
 
 from app.models.base import Base, TimestampMixin
-from app.models.clip import Clip, ClipFavorite, ClipLike, ClipTag, Tag
+from app.models.clip import Clip, ClipFavorite, ClipLike, ClipTag, ClipTimelineReaction, Tag
 from app.models.collection import Collection, CollectionClip
 from app.models.desktop_auth_code import DesktopAuthCode
 from app.models.friendship import Friendship
@@ -18,6 +18,7 @@ __all__ = [
     "ClipLike",
     "ClipReport",
     "ClipTag",
+    "ClipTimelineReaction",
     "ClipWatchSession",
     "Collection",
     "CollectionClip",
