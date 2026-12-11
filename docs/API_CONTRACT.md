@@ -1112,7 +1112,7 @@ Registra uma denúncia contra um clipe pronto (`status = 'ready'`). Impede auto-
 ---
 
 ### 7.11. Reações na Timeline (`/api/v1/clips/{clip_id}/timeline-reactions`)
-Permite consultar e alternar (toggle) reações rápidas por segundo na timeline de um clipe pronto (`status = 'ready'`, estilo SoundCloud), aceitando exclusivamente os emojis permitidos `("🔥", "💀", "😂", "🎯")`.
+Permite consultar e alternar (toggle) reações rápidas por segundo na timeline de um clipe pronto (`status = 'ready'`, estilo SoundCloud), aceitando exclusivamente os 10 emojis permitidos `("🔥", "💀", "😂", "🎯", "🤯", "👏", "👑", "😱", "😭", "💯")`.
 
 #### 7.11.1. `GET /api/v1/clips/{clip_id}/timeline-reactions`
 Retorna as reações agregadas por `(timestampSeconds, emoji)`, ordenadas por `timestampSeconds` ascendente e `count` descendente. Quando autenticado via Bearer JWT válido, preenche `userReacted` para cada item.
@@ -1141,7 +1141,7 @@ Retorna as reações agregadas por `(timestampSeconds, emoji)`, ordenadas por `t
 - **Erros:** `403 FORBIDDEN` (clipe restrito a amigos sem acesso), `404 RESOURCE_NOT_FOUND` (clipe inexistente ou não pronto).
 
 #### 7.11.2. `POST /api/v1/clips/{clip_id}/timeline-reactions`
-Realiza toggle atômico da reação do usuário autenticado em `(clip_id, timestamp_seconds, emoji)`: se já existir, remove (`active: false`); caso contrário, cria (`active: true`). Rejeita `timestampSeconds < 0`, emojis fora de `("🔥", "💀", "😂", "🎯")` e `timestampSeconds > ceil(duration_seconds)` com HTTP `422`.
+Realiza toggle atômico da reação do usuário autenticado em `(clip_id, timestamp_seconds, emoji)`: se já existir, remove (`active: false`); caso contrário, cria (`active: true`). Rejeita `timestampSeconds < 0`, emojis fora de `("🔥", "💀", "😂", "🎯", "🤯", "👏", "👑", "😱", "😭", "💯")` e `timestampSeconds > ceil(duration_seconds)` com HTTP `422`.
 - **Auth:** Bearer JWT obrigatório
 - **Request Body (`camelCase`):**
 ```json

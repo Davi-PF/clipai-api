@@ -504,7 +504,7 @@ Armazena reações rápidas por segundo na timeline de um clipe (estilo SoundClo
 | `clip_id` | `UUID` | Não | — | `FOREIGN KEY REFERENCES clips(id) ON DELETE CASCADE` (indexado) |
 | `user_id` | `UUID` | Não | — | `FOREIGN KEY REFERENCES users(id) ON DELETE CASCADE` (indexado) |
 | `timestamp_seconds` | `INTEGER` | Não | — | `CHECK (timestamp_seconds >= 0)` — Segundo da timeline do clipe |
-| `emoji` | `VARCHAR(16)` | Não | — | `CHECK (emoji IN ('🔥', '💀', '😂', '🎯'))` |
+| `emoji` | `VARCHAR(16)` | Não | — | `CHECK (emoji IN ('🔥', '💀', '😂', '🎯', '🤯', '👏', '👑', '😱', '😭', '💯'))` |
 | `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp UTC de criação da reação |
 
 - **Constraint Única Composta:** `UNIQUE (clip_id, user_id, timestamp_seconds, emoji)` (`uq_clip_timeline_reactions_clip_user_ts_emoji`), impedindo spam duplicado do mesmo usuário no mesmo segundo e emoji.
