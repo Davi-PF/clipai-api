@@ -34,11 +34,17 @@ from app.schemas.clip import (
 from app.schemas.common import PaginatedResponse
 from app.schemas.report import ClipReportCreateRequest, ClipReportCreateResponse
 from app.schemas.telemetry import ClipTelemetryRequest, ClipTelemetryResponse
+from app.schemas.timeline_reaction import (
+    ClipTimelineReactionsListResponse,
+    ClipTimelineReactionToggleRequest,
+    ClipTimelineReactionToggleResponse,
+)
 from app.services.clip_service import ClipService
 from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.report_service import ReportService
 from app.services.storage_service import StorageService
 from app.services.telemetry_service import TelemetryService
+from app.services.timeline_reaction_service import TimelineReactionService
 
 router = APIRouter(prefix="/clips", tags=["Clips"])
 
@@ -75,6 +81,21 @@ def get_report_service(
 ) -> ReportService:
     """Provide ReportService dependency."""
     return ReportService(session=session)
+
+
+def get_timeline_reaction_service(
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> TimelineReactionService:
+    """Provide TimelineReactionService dependency."""
+    return TimelineReactionService(session=session)
+
+
+CurrentUserDep = Annotated[User, Depends(get_current_user)]
+OptionalUserDep = Annotated[User | None, Depends(get_optional_user)]
+TimelineReactionServiceDep = Annotated[
+    TimelineReactionService,
+    Depends(get_timeline_reaction_service),
+]
 
 
 @router.post(
@@ -352,3 +373,34 @@ async def report_clip(
         window_seconds=900,
     )
     return await report_service.create_clip_report(clip_id, payload, current_user)
+
+
+@router.get(
+    "/{clip_id}/timeline-reactions",
+    summary="Lista reações rápidas agregadas por segundo na timeline do clipe",
+)
+async def list_clip_timeline_reactions(
+    clip_id: UUID,
+    current_user: OptionalUserDep,
+    reaction_service: TimelineReactionServiceDep,
+) -> ClipTimelineReactionsListResponse:
+    """Return aggregated timeline emoji reactions for a ready accessible clip."""
+    return await reaction_service.list_reactions(clip_id, current_user=current_user)
+
+
+@router.post(
+    "/{clip_id}/timeline-reactions",
+    summary="Adiciona ou remove atomicamente uma reação na timeline do clipe",
+)
+async def toggle_clip_timeline_reaction(
+    clip_id: UUID,
+    payload: ClipTimelineReactionToggleRequest,
+    current_user: CurrentUserDep,
+    reaction_service: TimelineReactionServiceDep,
+) -> ClipTimelineReactionToggleResponse:
+    """Toggle an authenticated user's emoji reaction at a specific clip second."""
+    return await reaction_service.toggle_reaction(
+        clip_id,
+        payload,
+        current_user=current_user,
+    )
