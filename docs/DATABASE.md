@@ -44,6 +44,8 @@ erDiagram
     clips ||--o{ clip_reports : "denunciado_em"
     users ||--o{ clip_reports : "denuncia"
     users ||--o{ clip_reports : "revisa"
+    clips ||--o{ clip_timeline_reactions : "recebe_reacao"
+    users ||--o{ clip_timeline_reactions : "reage_na_timeline"
 
     users {
         uuid id PK
@@ -221,6 +223,15 @@ erDiagram
         timestamptz resolved_at
         timestamptz created_at
         timestamptz updated_at
+    }
+
+    clip_timeline_reactions {
+        uuid id PK
+        uuid clip_id FK
+        uuid user_id FK
+        integer timestamp_seconds
+        varchar emoji
+        timestamptz created_at
     }
 ```
 
@@ -484,6 +495,22 @@ Armazena códigos temporários de uso único (TTL de **60 segundos**) emitidos p
 
 ---
 
+### 3.16. `clip_timeline_reactions`
+Armazena reações rápidas por segundo na timeline de um clipe (estilo SoundCloud), permitindo agregação por `(timestamp_seconds, emoji)` e toggle atômico por usuário.
+
+| Coluna | Tipo PostgreSQL | Nulo? | Default | Constraints / Observações |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `UUID` | Não | `gen_random_uuid()` | `PRIMARY KEY` |
+| `clip_id` | `UUID` | Não | — | `FOREIGN KEY REFERENCES clips(id) ON DELETE CASCADE` (indexado) |
+| `user_id` | `UUID` | Não | — | `FOREIGN KEY REFERENCES users(id) ON DELETE CASCADE` (indexado) |
+| `timestamp_seconds` | `INTEGER` | Não | — | `CHECK (timestamp_seconds >= 0)` — Segundo da timeline do clipe |
+| `emoji` | `VARCHAR(16)` | Não | — | `CHECK (emoji IN ('🔥', '💀', '😂', '🎯', '🤯', '👏', '👑', '😱', '😭', '💯'))` |
+| `created_at` | `TIMESTAMPTZ` | Não | `now()` | Timestamp UTC de criação da reação |
+
+- **Constraint Única Composta:** `UNIQUE (clip_id, user_id, timestamp_seconds, emoji)` (`uq_clip_timeline_reactions_clip_user_ts_emoji`), impedindo spam duplicado do mesmo usuário no mesmo segundo e emoji.
+
+---
+
 ## 4. Schema do Campo `technical_metadata` (`JSONB`)
 
 A coluna `clips.technical_metadata` armazena propriedades de codificação e resolução extraídas do vídeo no cliente (e extensíveis no Pós-MVP com dados de transcodificação HLS/FFprobe). O payload é validado via Pydantic v2 (`TechnicalMetadataSchema`) antes de ser persistido.
@@ -599,4 +626,10 @@ CREATE INDEX ix_clip_reports_clip_id ON clip_reports (clip_id);
 -- 9. Ponte de Autenticação Desktop: lookup rápido por hash SHA-256 e por usuário
 CREATE UNIQUE INDEX ix_desktop_auth_codes_code_hash ON desktop_auth_codes (code_hash);
 CREATE INDEX ix_desktop_auth_codes_user_id ON desktop_auth_codes (user_id);
+
+-- 10. Reações na Timeline de Clipes (clip_timeline_reactions)
+CREATE INDEX ix_clip_timeline_reactions_clip_id ON clip_timeline_reactions (clip_id);
+CREATE INDEX ix_clip_timeline_reactions_user_id ON clip_timeline_reactions (user_id);
+CREATE INDEX ix_clip_timeline_reactions_clip_ts_emoji
+    ON clip_timeline_reactions (clip_id, timestamp_seconds, emoji);
 ```

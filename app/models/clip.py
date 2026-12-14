@@ -15,6 +15,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     desc,
     func,
     text,
@@ -285,6 +286,61 @@ class ClipView(Base):
         ForeignKey(USERS_ID_FK, ondelete="SET NULL"),
         nullable=True,
     )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+class ClipTimelineReaction(Base):
+    """Per-second quick emoji reaction attached to a clip timeline."""
+
+    __tablename__ = "clip_timeline_reactions"
+    __table_args__ = (
+        UniqueConstraint(
+            "clip_id",
+            "user_id",
+            "timestamp_seconds",
+            "emoji",
+            name="uq_clip_timeline_reactions_clip_user_ts_emoji",
+        ),
+        CheckConstraint(
+            "timestamp_seconds >= 0",
+            name="timestamp_seconds_non_negative",
+        ),
+        CheckConstraint(
+            "emoji IN ('🔥', '💀', '😂', '🎯', '🤯', '👏', '👑', '😱', '😭', '💯')",
+            name="emoji_valid",
+        ),
+        Index("ix_clip_timeline_reactions_clip_id", "clip_id"),
+        Index("ix_clip_timeline_reactions_user_id", "user_id"),
+        Index(
+            "ix_clip_timeline_reactions_clip_ts_emoji",
+            "clip_id",
+            "timestamp_seconds",
+            "emoji",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid4,
+        server_default=text(GEN_RANDOM_UUID_SQL),
+    )
+    clip_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(CLIPS_ID_FK, ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        PG_UUID(as_uuid=True),
+        ForeignKey(USERS_ID_FK, ondelete="CASCADE"),
+        nullable=False,
+    )
+    timestamp_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    emoji: Mapped[str] = mapped_column(String(16), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
