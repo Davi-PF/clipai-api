@@ -22,7 +22,11 @@ from app.main import create_app
 from app.models.clip import Clip
 from app.models.user import User
 from app.routers.clips import get_storage_service
-from app.services.clip_watermark_service import WATERMARK_FILTER_COMPLEX
+from app.services.clip_watermark_service import (
+    WATERMARK_FILTER_COMPLEX,
+    compute_watermark_cache_version,
+)
+from app.services.storage_service import StorageService
 
 
 class _InMemoryDownloadStore:
@@ -334,7 +338,12 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
         assert first_resp.content == b"watermarked-mp4-binary-payload"
         assert len(ffmpeg_calls) == 1
         assert WATERMARK_FILTER_COMPLEX in ffmpeg_calls[0]
-        assert f"watermarked/{public_clip.id}.mp4" in store.objects
+        expected_cache_key = StorageService.build_watermarked_video_key(
+            public_clip.id,
+            version=compute_watermark_cache_version(),
+        )
+        assert expected_cache_key in store.objects
+        assert f"watermarked/{public_clip.id}.mp4" not in store.objects
 
         # 3. Second download reuses R2 cache without invoking FFmpeg again
         second_resp = await client.get(f"/api/v1/clips/{public_clip.id}/download")
@@ -368,7 +377,7 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
         assert len(ffmpeg_calls) == 2
 
         # 6. FFmpeg process failure maps cleanly to 502 WATERMARK_PROCESSING_FAILED
-        store.objects.pop(f"watermarked/{public_clip.id}.mp4", None)
+        store.objects.pop(expected_cache_key, None)
 
         def _broken_ffmpeg(
             cmd: list[str],

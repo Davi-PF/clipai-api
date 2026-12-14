@@ -25,8 +25,9 @@ from app.services.clip_watermark_service import (
     WATERMARK_FILTER_COMPLEX,
     ClipWatermarkService,
     _ClipWatermarkLockRegistry,
+    compute_watermark_cache_version,
 )
-from app.services.storage_service import StorageService
+from app.services.storage_service import WATERMARKED_VIDEO_CACHE_VERSION, StorageService
 
 
 def _make_user(username: str = "fallen_br") -> User:
@@ -87,9 +88,14 @@ def test_watermark_png_asset_exists_and_is_valid_rgba_png() -> None:
     assert raw[12:16] == b"IHDR"
     width, height, bit_depth, color_type = struct.unpack(">IIBB", raw[16:26])
     assert width >= 400
-    assert height >= 100
+    assert height >= 160
+    assert width > height
     assert bit_depth == 8
     assert color_type == 6  # RGBA with alpha transparency
+
+    version = compute_watermark_cache_version(WATERMARK_ASSET_PATH)
+    assert version.startswith(f"{WATERMARKED_VIDEO_CACHE_VERSION}-")
+    assert len(version) == len(WATERMARKED_VIDEO_CACHE_VERSION) + 1 + 8
 
 
 async def test_storage_service_watermarked_cache_and_streaming_helpers(
@@ -101,7 +107,9 @@ async def test_storage_service_watermarked_cache_and_streaming_helpers(
     storage = StorageService(settings=test_settings, s3_client=s3_mock)
     clip_id = uuid4()
     cache_key = StorageService.build_watermarked_video_key(clip_id)
-    assert cache_key == f"watermarked/{clip_id}.mp4"
+    assert cache_key == f"watermarked/{WATERMARKED_VIDEO_CACHE_VERSION}/{clip_id}.mp4"
+    custom_key = StorageService.build_watermarked_video_key(clip_id, version="v2-deadbeef")
+    assert custom_key == f"watermarked/v2-deadbeef/{clip_id}.mp4"
 
     # object_exists -> True, False on 404, 503 on non-404 ClientError and BotoCoreError
     s3_mock.head_object.return_value = {"ContentLength": 123}
