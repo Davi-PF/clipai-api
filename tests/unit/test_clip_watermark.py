@@ -3,6 +3,8 @@
 import asyncio
 import io
 import struct
+import subprocess
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -242,16 +244,21 @@ async def test_clip_watermark_service_ffmpeg_cache_concurrency_and_errors(
     storage.upload_file = AsyncMock(side_effect=_fake_upload)
     storage.open_download_stream = AsyncMock(side_effect=_fake_open_stream)
 
-    async def _fake_subprocess(*args: str, **_kwargs: Any) -> MagicMock:
-        captured_commands.append(args)
-        await asyncio.sleep(0.02)
-        await asyncio.to_thread(Path(args[-1]).write_bytes, b"watermarked-mp4-data")
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-        return proc
+    def _fake_subprocess_run(
+        cmd: list[str],
+        **kwargs: Any,
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs["capture_output"] is True
+        assert kwargs["text"] is False
+        assert kwargs["check"] is False
+        assert kwargs["timeout"] == 120
+        assert "shell" not in kwargs
+        captured_commands.append(tuple(cmd))
+        time.sleep(0.02)
+        Path(cmd[-1]).write_bytes(b"watermarked-mp4-data")
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_subprocess)
+    monkeypatch.setattr(subprocess, "run", _fake_subprocess_run)
 
     res_a, res_b = await asyncio.gather(
         service.prepare_download(clip.id, current_user=None),
@@ -290,35 +297,50 @@ async def test_clip_watermark_service_ffmpeg_cache_concurrency_and_errors(
     assert missing_asset_exc.value.code == "WATERMARK_PROCESSING_UNAVAILABLE"
 
     monkeypatch.setattr(
-        asyncio,
-        "create_subprocess_exec",
-        AsyncMock(side_effect=FileNotFoundError("ffmpeg not found")),
+        subprocess,
+        "run",
+        MagicMock(side_effect=FileNotFoundError("ffmpeg not found")),
     )
     with pytest.raises(AppError) as no_bin_exc:
         await service.prepare_download(clip.id, current_user=None)
     assert no_bin_exc.value.status_code == 503
     assert no_bin_exc.value.code == "WATERMARK_PROCESSING_UNAVAILABLE"
 
-    async def _failing_subprocess(*_args: str, **_kwargs: Any) -> MagicMock:
-        proc = MagicMock()
-        proc.returncode = 1
-        proc.communicate = AsyncMock(return_value=(b"", b"Invalid data found when processing"))
-        return proc
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        MagicMock(side_effect=subprocess.TimeoutExpired(cmd=["ffmpeg"], timeout=120)),
+    )
+    with pytest.raises(AppError) as timeout_exc:
+        await service.prepare_download(clip.id, current_user=None)
+    assert timeout_exc.value.status_code == 502
+    assert timeout_exc.value.code == "WATERMARK_PROCESSING_FAILED"
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _failing_subprocess)
+    def _failing_subprocess_run(
+        cmd: list[str],
+        **_kwargs: Any,
+    ) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=1,
+            stdout=b"",
+            stderr=b"Invalid data found when processing",
+        )
+
+    monkeypatch.setattr(subprocess, "run", _failing_subprocess_run)
     with pytest.raises(AppError) as fail_code_exc:
         await service.prepare_download(clip.id, current_user=None)
     assert fail_code_exc.value.status_code == 502
     assert fail_code_exc.value.code == "WATERMARK_PROCESSING_FAILED"
 
-    async def _empty_output_subprocess(*args: str, **_kwargs: Any) -> MagicMock:
-        await asyncio.to_thread(Path(args[-1]).write_bytes, b"")
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-        return proc
+    def _empty_output_subprocess_run(
+        cmd: list[str],
+        **_kwargs: Any,
+    ) -> subprocess.CompletedProcess[bytes]:
+        Path(cmd[-1]).write_bytes(b"")
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _empty_output_subprocess)
+    monkeypatch.setattr(subprocess, "run", _empty_output_subprocess_run)
     with pytest.raises(AppError) as empty_out_exc:
         await service.prepare_download(clip.id, current_user=None)
     assert empty_out_exc.value.status_code == 502

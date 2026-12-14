@@ -1,6 +1,7 @@
 """End-to-end integration tests for GET /api/v1/clips/{clip_id}/download."""
 
 import asyncio
+import subprocess
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -295,15 +296,19 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
 
     ffmpeg_calls: list[tuple[str, ...]] = []
 
-    async def _fake_ffmpeg(*args: str, **_kwargs: Any) -> MagicMock:
-        ffmpeg_calls.append(args)
-        await asyncio.to_thread(Path(args[-1]).write_bytes, b"watermarked-mp4-binary-payload")
-        proc = MagicMock()
-        proc.returncode = 0
-        proc.communicate = AsyncMock(return_value=(b"", b""))
-        return proc
+    def _fake_ffmpeg(
+        cmd: list[str],
+        **kwargs: Any,
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert kwargs["capture_output"] is True
+        assert kwargs["text"] is False
+        assert kwargs["check"] is False
+        assert kwargs["timeout"] == 120
+        ffmpeg_calls.append(tuple(cmd))
+        Path(cmd[-1]).write_bytes(b"watermarked-mp4-binary-payload")
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_ffmpeg)
+    monkeypatch.setattr(subprocess, "run", _fake_ffmpeg)
 
     async with AsyncClient(
         transport=ASGITransport(app=app),
@@ -365,22 +370,27 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
         # 6. FFmpeg process failure maps cleanly to 502 WATERMARK_PROCESSING_FAILED
         store.objects.pop(f"watermarked/{public_clip.id}.mp4", None)
 
-        async def _broken_ffmpeg(*_args: str, **_kwargs: Any) -> MagicMock:
-            proc = MagicMock()
-            proc.returncode = 1
-            proc.communicate = AsyncMock(return_value=(b"", b"encoder failure"))
-            return proc
+        def _broken_ffmpeg(
+            cmd: list[str],
+            **_kwargs: Any,
+        ) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=1,
+                stdout=b"",
+                stderr=b"encoder failure",
+            )
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", _broken_ffmpeg)
+        monkeypatch.setattr(subprocess, "run", _broken_ffmpeg)
         failed_resp = await client.get(f"/api/v1/clips/{public_clip.id}/download")
         assert failed_resp.status_code == status.HTTP_502_BAD_GATEWAY
         assert failed_resp.json()["error"]["code"] == "WATERMARK_PROCESSING_FAILED"
 
         # 7. Missing ffmpeg binary maps cleanly to 503 WATERMARK_PROCESSING_UNAVAILABLE
         monkeypatch.setattr(
-            asyncio,
-            "create_subprocess_exec",
-            AsyncMock(side_effect=FileNotFoundError("ffmpeg missing")),
+            subprocess,
+            "run",
+            MagicMock(side_effect=FileNotFoundError("ffmpeg missing")),
         )
         unavail_resp = await client.get(f"/api/v1/clips/{public_clip.id}/download")
         assert unavail_resp.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
