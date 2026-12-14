@@ -74,6 +74,9 @@ Qualquer resposta com status `4xx` ou `5xx` segue estritamente este contrato:
 | `422` | `VALIDATION_ERROR` | `"Os dados enviados são inválidos. Verifique os campos e tente novamente."` |
 | `429` | `RATE_LIMIT_EXCEEDED` | `"Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente."` |
 | `500` | `INTERNAL_SERVER_ERROR` | `"Ocorreu um erro interno inesperado. Tente novamente mais tarde."` |
+| `502` | `WATERMARK_PROCESSING_FAILED` | `"Não foi possível gerar o vídeo com marca d'água no momento. Tente novamente mais tarde."` |
+| `502` / `503` | `STORAGE_UNAVAILABLE` | `"Não foi possível consultar o servidor de mídia no momento."` |
+| `503` | `WATERMARK_PROCESSING_UNAVAILABLE` | `"O serviço de processamento de vídeo está temporariamente indisponível. Tente novamente mais tarde."` |
 
 ---
 
@@ -1160,6 +1163,25 @@ Realiza toggle atômico da reação do usuário autenticado em `(clip_id, timest
 }
 ```
 - **Erros:** `401 INVALID_TOKEN` (usuário não autenticado), `403 FORBIDDEN` (clipe restrito a amigos sem acesso), `404 RESOURCE_NOT_FOUND` (clipe inexistente ou não pronto), `422 VALIDATION_ERROR` (emoji inválido, `timestampSeconds` negativo ou acima de `ceil(duration_seconds)`).
+
+---
+
+### 7.12. `GET /api/v1/clips/{clip_id}/download`
+Baixa o clipe em formato MP4 com a marca d'água oficial da ClipAI (`app/assets/clipai-watermark.png`) gravada permanentemente no canto inferior esquerdo via FFmpeg (`scale2ref` + `overlay`, `libx264`, `-preset veryfast`, `-crf 22`, `-pix_fmt yuv420p`, `-c:a copy`, `-movflags +faststart`).
+- **Cache e Concorrência:** O resultado é armazenado em cache no Cloudflare R2 em `watermarked/{clip_id}.mp4` para evitar reprocessamento em downloads subsequentes. Um lock assíncrono em memória por `clip_id` impede execuções paralelas duplicadas do FFmpeg para o mesmo vídeo.
+- **Preservação do Player Web:** O campo `video_url` original do clipe permanece intacto, evitando sobreposição duplicada de marca d'água no player web.
+- **Auth:** Opcional (Bearer JWT necessário para clipes com `privacy = 'friends'`; respeita as mesmas regras de visibilidade do clipe)
+- **Response `200 OK` (Streaming binário `video/mp4`):**
+  - `Content-Type: video/mp4`
+  - `Content-Disposition: attachment; filename="clipai-{clip_id}.mp4"`
+  - `Content-Length: <tamanho_em_bytes>` (quando disponível no storage)
+  - `Cache-Control: private, max-age=3600`
+- **Erros:**
+  - `403 FORBIDDEN` (clipe restrito a amigos sem permissão)
+  - `404 RESOURCE_NOT_FOUND` (clipe inexistente ou com `status != 'ready'`)
+  - `502 WATERMARK_PROCESSING_FAILED` (falha na codificação FFmpeg)
+  - `502` / `503 STORAGE_UNAVAILABLE` (indisponibilidade temporária do Cloudflare R2)
+  - `503 WATERMARK_PROCESSING_UNAVAILABLE` (binário `ffmpeg` ou asset PNG indisponível no servidor)
 
 ---
 
