@@ -29,6 +29,7 @@ _THUMBNAIL_EXTENSION_BY_MIME: dict[str, str] = {
 }
 _NOT_FOUND_ERROR_CODES: frozenset[str] = frozenset({"404", "NoSuchKey", "NotFound"})
 _STORAGE_UNAVAILABLE_CODE = "STORAGE_UNAVAILABLE"
+WATERMARKED_VIDEO_CACHE_VERSION = "v2"
 
 
 @dataclass(frozen=True)
@@ -91,9 +92,14 @@ class StorageService:
         return f"avatars/{user_id}/avatar-{avatar_uuid}.{extension}"
 
     @staticmethod
-    def build_watermarked_video_key(clip_id: UUID) -> str:
-        """Build deterministic R2 cache object key for a watermarked clip download."""
-        return f"watermarked/{clip_id}.mp4"
+    def build_watermarked_video_key(
+        clip_id: UUID,
+        *,
+        version: str = WATERMARKED_VIDEO_CACHE_VERSION,
+    ) -> str:
+        """Build deterministic versioned R2 cache key for a watermarked clip download."""
+        clean_version = version.strip().strip("/") or WATERMARKED_VIDEO_CACHE_VERSION
+        return f"watermarked/{clean_version}/{clip_id}.mp4"
 
     async def generate_presigned_upload_url(
         self,

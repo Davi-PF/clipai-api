@@ -1,11 +1,13 @@
 """Watermarked clip download service powered by FFmpeg and Cloudflare R2 caching."""
 
 import asyncio
+import hashlib
 import logging
 import subprocess
 import tempfile
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
 
@@ -17,7 +19,7 @@ from app.core.privacy import are_friends, ensure_clip_viewable
 from app.models.clip import Clip
 from app.models.user import User
 from app.repositories.clip_repository import ClipRepository
-from app.services.storage_service import StorageService
+from app.services.storage_service import WATERMARKED_VIDEO_CACHE_VERSION, StorageService
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +54,22 @@ class WatermarkedDownloadResult:
 def _is_non_empty_file(path: Path) -> bool:
     """Return True when path points to an existing non-empty regular file."""
     return path.is_file() and path.stat().st_size > 0
+
+
+@lru_cache(maxsize=8)
+def _hash_watermark_asset(path_str: str, mtime_ns: int, size_bytes: int) -> str:
+    """Compute short SHA-256 fingerprint for a watermark asset file."""
+    _ = (mtime_ns, size_bytes)
+    digest = hashlib.sha256(Path(path_str).read_bytes()).hexdigest()[:8]
+    return f"{WATERMARKED_VIDEO_CACHE_VERSION}-{digest}"
+
+
+def compute_watermark_cache_version(watermark_path: Path = WATERMARK_ASSET_PATH) -> str:
+    """Derive a deterministic cache version segment from the watermark PNG content."""
+    if not watermark_path.is_file():
+        return WATERMARKED_VIDEO_CACHE_VERSION
+    stat = watermark_path.stat()
+    return _hash_watermark_asset(str(watermark_path.resolve()), stat.st_mtime_ns, stat.st_size)
 
 
 class _ClipWatermarkLockRegistry:
@@ -104,7 +122,11 @@ class ClipWatermarkService:
     ) -> WatermarkedDownloadResult:
         """Validate clip visibility, ensure watermarked cache exists, and open R2 stream."""
         clip = await self._get_readable_ready_clip(clip_id, current_user)
-        cache_key = StorageService.build_watermarked_video_key(clip.id)
+        cache_version = await asyncio.to_thread(
+            compute_watermark_cache_version,
+            self._watermark_path,
+        )
+        cache_key = StorageService.build_watermarked_video_key(clip.id, version=cache_version)
 
         await self._ensure_watermarked_cached(clip, cache_key)
         content_length, stream = await self._storage.open_download_stream(cache_key)
