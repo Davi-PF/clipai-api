@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import subprocess
 import tempfile
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
@@ -25,8 +26,12 @@ WATERMARK_FILTER_COMPLEX = (
     "[1:v][0:v]scale2ref=w=oh*mdar:h=ih*0.045[wm][base];[base][wm]overlay=x=W*0.03:y=H-h-H*0.05"
 )
 WATERMARK_CONTENT_TYPE = "video/mp4"
+FFMPEG_TIMEOUT_SECONDS = 120
 WATERMARK_PROCESSING_FAILED_CODE = "WATERMARK_PROCESSING_FAILED"
 WATERMARK_PROCESSING_UNAVAILABLE_CODE = "WATERMARK_PROCESSING_UNAVAILABLE"
+_WATERMARK_FAILED_MSG = (
+    "Não foi possível gerar o vídeo com marca d'água no momento. Tente novamente mais tarde."
+)
 _WATERMARK_UNAVAILABLE_MSG = (
     "O serviço de processamento de vídeo está temporariamente indisponível. "
     "Tente novamente mais tarde."
@@ -185,11 +190,25 @@ class ClipWatermarkService:
 
         command = self._build_ffmpeg_command(input_path, output_path)
         try:
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+            completed = await asyncio.to_thread(
+                subprocess.run,
+                command,
+                capture_output=True,
+                text=False,
+                check=False,
+                timeout=FFMPEG_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired as exc:
+            logger.error(
+                "FFmpeg timed out after %ss for clip_id=%s",
+                FFMPEG_TIMEOUT_SECONDS,
+                clip_id,
+            )
+            raise AppError(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                code=WATERMARK_PROCESSING_FAILED_CODE,
+                message=_WATERMARK_FAILED_MSG,
+            ) from exc
         except OSError as exc:
             logger.error(
                 "Failed to spawn FFmpeg binary=%s for clip_id=%s: %s",
@@ -203,24 +222,21 @@ class ClipWatermarkService:
                 message=_WATERMARK_UNAVAILABLE_MSG,
             ) from exc
 
-        _stdout, stderr_bytes = await process.communicate()
         output_ready = await asyncio.to_thread(_is_non_empty_file, output_path)
-        if process.returncode != 0 or not output_ready:
+        if completed.returncode != 0 or not output_ready:
+            stderr_bytes = completed.stderr or b""
             stderr_excerpt = stderr_bytes.decode("utf-8", errors="replace").strip()[-500:]
             logger.error(
                 "FFmpeg failed for clip_id=%s (exit_code=%s, output_ready=%s): %s",
                 clip_id,
-                process.returncode,
+                completed.returncode,
                 output_ready,
                 stderr_excerpt,
             )
             raise AppError(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 code=WATERMARK_PROCESSING_FAILED_CODE,
-                message=(
-                    "Não foi possível gerar o vídeo com marca d'água no momento. "
-                    "Tente novamente mais tarde."
-                ),
+                message=_WATERMARK_FAILED_MSG,
             )
 
     async def _get_readable_ready_clip(
