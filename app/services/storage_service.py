@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -26,6 +27,8 @@ _THUMBNAIL_EXTENSION_BY_MIME: dict[str, str] = {
     "image/png": "png",
     "image/webp": "webp",
 }
+_NOT_FOUND_ERROR_CODES: frozenset[str] = frozenset({"404", "NoSuchKey", "NotFound"})
+_STORAGE_UNAVAILABLE_CODE = "STORAGE_UNAVAILABLE"
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,11 @@ class StorageService:
                 message="Formato de imagem de avatar não suportado. Use JPEG, PNG ou WebP.",
             )
         return f"avatars/{user_id}/avatar-{avatar_uuid}.{extension}"
+
+    @staticmethod
+    def build_watermarked_video_key(clip_id: UUID) -> str:
+        """Build deterministic R2 cache object key for a watermarked clip download."""
+        return f"watermarked/{clip_id}.mp4"
 
     async def generate_presigned_upload_url(
         self,
@@ -150,3 +158,109 @@ class StorageService:
         """Combine configured public R2 base URL with an object key."""
         clean_key = object_key.lstrip("/")
         return f"{self._public_base_url}/{clean_key}"
+
+    async def object_exists(self, object_key: str) -> bool:
+        """Check whether an object exists in R2 without raising on 404."""
+        try:
+            await asyncio.to_thread(
+                self._client.head_object,
+                Bucket=self._bucket_name,
+                Key=object_key,
+            )
+        except ClientError as exc:
+            error_code = str(exc.response.get("Error", {}).get("Code", ""))
+            http_status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            if http_status == status.HTTP_404_NOT_FOUND or error_code in _NOT_FOUND_ERROR_CODES:
+                return False
+            logger.warning("R2 HeadObject error for key=%s: %s", object_key, exc)
+            raise AppError(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                code=_STORAGE_UNAVAILABLE_CODE,
+                message="Não foi possível consultar o servidor de mídia no momento.",
+            ) from exc
+        except BotoCoreError as exc:
+            logger.warning("R2 HeadObject transport error for key=%s: %s", object_key, exc)
+            raise AppError(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                code=_STORAGE_UNAVAILABLE_CODE,
+                message="Não foi possível consultar o servidor de mídia no momento.",
+            ) from exc
+        return True
+
+    async def download_file(self, object_key: str, destination_path: str) -> None:
+        """Download an object from R2 into a local file path."""
+        try:
+            await asyncio.to_thread(
+                self._client.download_file,
+                self._bucket_name,
+                object_key,
+                destination_path,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            logger.warning("R2 download_file failed for key=%s: %s", object_key, exc)
+            raise AppError(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                code=_STORAGE_UNAVAILABLE_CODE,
+                message="Não foi possível baixar o vídeo original do servidor de mídia.",
+            ) from exc
+
+    async def upload_file(
+        self,
+        source_path: str,
+        object_key: str,
+        *,
+        content_type: str = "video/mp4",
+    ) -> None:
+        """Upload a local file to R2 with an explicit Content-Type."""
+        try:
+            await asyncio.to_thread(
+                self._client.upload_file,
+                source_path,
+                self._bucket_name,
+                object_key,
+                ExtraArgs={"ContentType": content_type},
+            )
+        except (ClientError, BotoCoreError) as exc:
+            logger.warning("R2 upload_file failed for key=%s: %s", object_key, exc)
+            raise AppError(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                code=_STORAGE_UNAVAILABLE_CODE,
+                message="Não foi possível salvar o vídeo processado no servidor de mídia.",
+            ) from exc
+
+    async def open_download_stream(
+        self,
+        object_key: str,
+        *,
+        chunk_size: int = 262_144,
+    ) -> tuple[int | None, AsyncGenerator[bytes, None]]:
+        """Open a non-blocking async byte stream for an R2 object."""
+        try:
+            response = await asyncio.to_thread(
+                self._client.get_object,
+                Bucket=self._bucket_name,
+                Key=object_key,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            logger.warning("R2 get_object failed for key=%s: %s", object_key, exc)
+            raise AppError(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                code=_STORAGE_UNAVAILABLE_CODE,
+                message="Não foi possível transmitir o vídeo a partir do servidor de mídia.",
+            ) from exc
+
+        raw_length = response.get("ContentLength")
+        content_length = int(raw_length) if raw_length is not None else None
+        body = response["Body"]
+
+        async def _iterate_body() -> AsyncGenerator[bytes, None]:
+            try:
+                while True:
+                    chunk = await asyncio.to_thread(body.read, chunk_size)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                await asyncio.to_thread(body.close)
+
+        return content_length, _iterate_body()
