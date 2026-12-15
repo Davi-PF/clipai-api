@@ -42,10 +42,20 @@ OVERLAY_COORDS_BY_POSITION: dict[WatermarkPosition, str] = {
 }
 
 
-def build_watermark_filter_complex(position: WatermarkPosition = "bottom-left") -> str:
+WATERMARK_HEIGHT_RATIO = 0.045
+WATERMARK_STACKED_HEIGHT_RATIO = 0.068
+_RIGHT_ALIGNED_POSITIONS: frozenset[WatermarkPosition] = frozenset({"top-right", "bottom-right"})
+
+
+def build_watermark_filter_complex(
+    position: WatermarkPosition = "bottom-left",
+    *,
+    stacked: bool = False,
+) -> str:
     """Build FFmpeg scale2ref + overlay filter graph for the requested corner position."""
     coords = OVERLAY_COORDS_BY_POSITION[position]
-    return f"[1:v][0:v]scale2ref=w=oh*mdar:h=ih*0.045[wm][base];[base][wm]overlay={coords}"
+    height_ratio = WATERMARK_STACKED_HEIGHT_RATIO if stacked else WATERMARK_HEIGHT_RATIO
+    return f"[1:v][0:v]scale2ref=w=oh*mdar:h=ih*{height_ratio}[wm][base];[base][wm]overlay={coords}"
 
 
 WATERMARK_FILTER_COMPLEX = build_watermark_filter_complex("bottom-left")
@@ -117,16 +127,17 @@ def compose_watermark_with_username(
     username_label: str,
     output_png_path: Path,
     *,
+    position: WatermarkPosition = "bottom-left",
     font_path: Path = WATERMARK_FONT_PATH,
 ) -> None:
-    """Compose '@username' alongside the base watermark PNG at ~40% opacity with drop shadow."""
+    """Stack '@username' below the watermark PNG aligned to the chosen corner edge."""
     with Image.open(base_asset_path) as raw_base:
         base_img = raw_base.convert("RGBA")
 
-    height = base_img.height
     scale = 2  # 2x supersampling for crisp text edges via LANCZOS downsampling
-    hi_h = height * scale
-    font_size = max(24, round(hi_h * 0.50))
+    hi_base_h = base_img.height * scale
+    # ~55-60% of the main CLIPAÍ wordmark height (~112px in 1x -> ~64px in 1x)
+    font_size = max(24, round(hi_base_h * 0.37))
     font = _load_username_font(font_path, size=font_size)
 
     measure_draw = ImageDraw.Draw(Image.new("RGBA", (1, 1), (0, 0, 0, 0)))
@@ -134,66 +145,56 @@ def compose_watermark_with_username(
     text_w = max(1, int(bbox[2] - bbox[0]))
     text_h = max(1, int(bbox[3] - bbox[1]))
 
-    gap = max(16, round(hi_h * 0.14))
-    divider_w = max(4, round(hi_h * 0.022))
-    divider_h = max(16, round(hi_h * 0.52))
-    right_pad = max(24, round(hi_h * 0.16))
+    shadow_offset = max(4, round(font_size * 0.05))
+    blur_radius = max(4, round(font_size * 0.08))
+    pad = blur_radius * 2 + shadow_offset
+    pad_top = blur_radius
 
-    hi_text_panel_w = gap + divider_w + gap + text_w + right_pad
-    shadow_layer = Image.new("RGBA", (hi_text_panel_w, hi_h), (0, 0, 0, 0))
-    fg_layer = Image.new("RGBA", (hi_text_panel_w, hi_h), (0, 0, 0, 0))
+    hi_row_w = text_w + pad * 2
+    hi_row_h = text_h + pad_top + pad
+    text_x = pad - int(bbox[0])
+    text_y = pad_top - int(bbox[1])
 
-    divider_x = gap
-    divider_y = (hi_h - divider_h) // 2
-    text_x = divider_x + divider_w + gap - int(bbox[0])
-    text_y = (hi_h - text_h) // 2 - int(bbox[1])
-
-    shadow_draw = ImageDraw.Draw(shadow_layer)
-    shadow_offset = max(4, round(hi_h * 0.025))
-    shadow_alpha = 215
-    shadow_draw.rounded_rectangle(
-        (
-            divider_x + shadow_offset,
-            divider_y + shadow_offset,
-            divider_x + divider_w + shadow_offset,
-            divider_y + divider_h + shadow_offset,
-        ),
-        radius=max(1, divider_w // 2),
-        fill=(0, 0, 0, shadow_alpha),
-    )
-    shadow_draw.text(
+    shadow_layer = Image.new("RGBA", (hi_row_w, hi_row_h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow_layer).text(
         (text_x + shadow_offset, text_y + shadow_offset),
         username_label,
         font=font,
-        fill=(0, 0, 0, shadow_alpha),
+        fill=(0, 0, 0, 215),
     )
-    blurred_shadow = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(4, hi_h * 0.03)))
+    blurred_shadow = shadow_layer.filter(ImageFilter.GaussianBlur(radius=blur_radius))
 
-    fg_draw = ImageDraw.Draw(fg_layer)
-    fg_draw.rounded_rectangle(
-        (divider_x, divider_y, divider_x + divider_w, divider_y + divider_h),
-        radius=max(1, divider_w // 2),
-        fill=(255, 255, 255, 195),
-    )
-    fg_draw.text(
+    fg_layer = Image.new("RGBA", (hi_row_w, hi_row_h), (0, 0, 0, 0))
+    ImageDraw.Draw(fg_layer).text(
         (text_x, text_y),
         username_label,
         font=font,
         fill=(255, 255, 255, 255),
     )
 
-    hi_panel = Image.alpha_composite(blurred_shadow, fg_layer)
-    panel = hi_panel.resize((max(1, hi_text_panel_w // scale), height), Image.Resampling.LANCZOS)
-    r_ch, g_ch, b_ch, a_ch = panel.split()
+    hi_row = Image.alpha_composite(blurred_shadow, fg_layer)
+    text_row = hi_row.resize(
+        (max(1, hi_row_w // scale), max(1, hi_row_h // scale)),
+        Image.Resampling.LANCZOS,
+    )
+    r_ch, g_ch, b_ch, a_ch = text_row.split()
     opacity_scale = WATERMARK_OPACITY_ALPHA / 255.0
-    subtle_panel = Image.merge(
+    subtle_row = Image.merge(
         "RGBA",
         (r_ch, g_ch, b_ch, a_ch.point(lambda p: round(p * opacity_scale))),
     )
 
-    combined = Image.new("RGBA", (base_img.width + subtle_panel.width, height), (0, 0, 0, 0))
-    combined.alpha_composite(base_img, (0, 0))
-    combined.alpha_composite(subtle_panel, (base_img.width, 0))
+    vertical_gap = 6
+    canvas_w = max(base_img.width, subtle_row.width)
+    canvas_h = base_img.height + vertical_gap + subtle_row.height
+    align_right = position in _RIGHT_ALIGNED_POSITIONS
+
+    base_x = canvas_w - base_img.width if align_right else 0
+    text_row_x = canvas_w - subtle_row.width if align_right else 0
+
+    combined = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    combined.alpha_composite(base_img, (base_x, 0))
+    combined.alpha_composite(subtle_row, (text_row_x, base_img.height + vertical_gap))
     combined.save(output_png_path, format="PNG", optimize=True)
 
 
@@ -369,6 +370,7 @@ class ClipWatermarkService:
                 overlay_png,
                 output_path,
                 position=render_config.position,
+                stacked=render_config.username_label is not None,
             )
             await self._storage.upload_file(
                 str(output_path),
@@ -405,6 +407,7 @@ class ClipWatermarkService:
             render_config.base_asset_path,
             render_config.username_label,
             composed_png,
+            position=render_config.position,
             font_path=self._font_path,
         )
         return composed_png
@@ -416,6 +419,7 @@ class ClipWatermarkService:
         output_path: Path,
         *,
         position: WatermarkPosition = "bottom-left",
+        stacked: bool = False,
     ) -> list[str]:
         """Build safe FFmpeg argument vector (no shell interpolation)."""
         return [
@@ -426,7 +430,7 @@ class ClipWatermarkService:
             "-i",
             str(watermark_path),
             "-filter_complex",
-            build_watermark_filter_complex(position),
+            build_watermark_filter_complex(position, stacked=stacked),
             "-c:v",
             "libx264",
             "-preset",
@@ -450,6 +454,7 @@ class ClipWatermarkService:
         output_path: Path,
         *,
         position: WatermarkPosition = "bottom-left",
+        stacked: bool = False,
     ) -> None:
         """Execute FFmpeg in a worker thread and map binary/encoding failures to 502/503."""
         command = self._build_ffmpeg_command(
@@ -457,6 +462,7 @@ class ClipWatermarkService:
             watermark_path,
             output_path,
             position=position,
+            stacked=stacked,
         )
         try:
             completed = await asyncio.to_thread(
