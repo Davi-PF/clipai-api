@@ -128,26 +128,75 @@ def test_watermark_png_assets_subtle_opacity_variants_and_username_composition(
         WATERMARK_ICON_ASSET_PATH
     )
 
-    # Pillow composition appends '@username' cleanly while preserving height and ~40% alpha
-    composed_full = tmp_path / "composed-full.png"
-    compose_watermark_with_username(WATERMARK_ASSET_PATH, "@fallen_br", composed_full)
-    with Image.open(WATERMARK_ASSET_PATH) as base_img, Image.open(composed_full) as out_img:
-        assert out_img.mode == "RGBA"
-        assert out_img.height == base_img.height
-        assert out_img.width > base_img.width
-        _, max_alpha = out_img.getchannel("A").getextrema()
+    # Pillow composition stacks '@username' below the watermark aligned to the chosen corner
+    composed_left = tmp_path / "composed-full-left.png"
+    compose_watermark_with_username(
+        WATERMARK_ASSET_PATH,
+        "@fallen_br",
+        composed_left,
+        position="bottom-left",
+    )
+    composed_right = tmp_path / "composed-full-right.png"
+    compose_watermark_with_username(
+        WATERMARK_ASSET_PATH,
+        "@fallen_br",
+        composed_right,
+        position="bottom-right",
+    )
+    with (
+        Image.open(WATERMARK_ASSET_PATH) as base_img,
+        Image.open(composed_left) as left_img,
+        Image.open(composed_right) as right_img,
+    ):
+        assert left_img.mode == "RGBA"
+        assert left_img.height > base_img.height
+        assert left_img.width == base_img.width
+        assert right_img.size == left_img.size
+        _, max_alpha = left_img.getchannel("A").getextrema()
         assert 90 <= max_alpha <= 115
 
-    # Fallback default font path also composes cleanly when TTF is missing
-    composed_fallback = tmp_path / "composed-fallback.png"
+        left_bottom_bbox = left_img.crop(
+            (0, base_img.height, left_img.width, left_img.height)
+        ).getbbox()
+        right_bottom_bbox = right_img.crop(
+            (0, base_img.height, right_img.width, right_img.height)
+        ).getbbox()
+        assert left_bottom_bbox is not None
+        assert right_bottom_bbox is not None
+        assert left_bottom_bbox[0] < right_bottom_bbox[0]
+        assert right_bottom_bbox[2] > left_bottom_bbox[2]
+
+    # Icon variant with wider '@username' aligns the icon left on top-left and right on top-right
+    composed_icon_left = tmp_path / "composed-icon-left.png"
     compose_watermark_with_username(
         WATERMARK_ICON_ASSET_PATH,
-        "@fer_br",
-        composed_fallback,
+        "@fallen_br",
+        composed_icon_left,
+        position="top-left",
+    )
+    composed_icon_right = tmp_path / "composed-icon-right.png"
+    compose_watermark_with_username(
+        WATERMARK_ICON_ASSET_PATH,
+        "@fallen_br",
+        composed_icon_right,
+        position="top-right",
         font_path=tmp_path / "missing-font.ttf",
     )
-    assert composed_fallback.is_file()
-    assert composed_fallback.stat().st_size > 0
+    with (
+        Image.open(WATERMARK_ICON_ASSET_PATH) as icon_img,
+        Image.open(composed_icon_left) as icon_left_img,
+        Image.open(composed_icon_right) as icon_right_img,
+    ):
+        assert icon_left_img.height > icon_img.height
+        assert icon_right_img.height > icon_img.height
+        icon_left_top = icon_left_img.crop((0, 0, icon_left_img.width, icon_img.height)).getbbox()
+        icon_right_top = icon_right_img.crop(
+            (0, 0, icon_right_img.width, icon_img.height)
+        ).getbbox()
+        assert icon_left_top is not None
+        assert icon_right_top is not None
+        assert icon_left_top[0] < icon_right_top[0]
+        assert icon_right_top[2] >= icon_right_img.width - 10
 
 
 async def test_storage_service_watermarked_cache_and_streaming_helpers(
@@ -376,15 +425,16 @@ async def test_clip_watermark_service_positions_variants_username_concurrency_an
     assert captured_overlay_paths[-1] == str(WATERMARK_ICON_ASSET_PATH)
     assert "icon-top-right-none" in icon_res.etag
 
-    # 6. include_username=True composes a temporary Pillow PNG and uses a distinct cache key/ETag
+    # 6. include_username=True composes a stacked Pillow PNG and uses a distinct cache key/ETag
     user_res = await service.prepare_download(
         clip.id,
         variant="full",
-        position="bottom-left",
+        position="bottom-right",
         include_username=True,
     )
     assert captured_overlay_paths[-1].endswith("watermark-composed.png")
-    assert "full-bottom-left-owner_br" in user_res.etag
+    assert build_watermark_filter_complex("bottom-right", stacked=True) in captured_commands[-1]
+    assert "full-bottom-right-owner_br" in user_res.etag
     assert user_res.etag != res_a.etag
 
     # Fallback to current_user.username when clip.author is None, and 'none' when anonymous

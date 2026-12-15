@@ -390,6 +390,7 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
             params={"include_username": "true", "position": "bottom-right"},
         )
         assert user_resp.status_code == status.HTTP_200_OK
+        assert build_watermark_filter_complex("bottom-right", stacked=True) in ffmpeg_calls[-1]
         assert "full-bottom-right-fallen_br" in user_resp.headers["etag"]
         assert user_resp.headers["etag"] != first_resp.headers["etag"]
         user_cache_key = StorageService.build_watermarked_video_key(
@@ -400,6 +401,14 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
             username="fallen_br",
         )
         assert user_cache_key in store.objects
+
+        icon_user_resp = await client.get(
+            f"/api/v1/clips/{public_clip.id}/download",
+            params={"variant": "icon", "include_username": "true", "position": "top-right"},
+        )
+        assert icon_user_resp.status_code == status.HTTP_200_OK
+        assert build_watermark_filter_complex("top-right", stacked=True) in ffmpeg_calls[-1]
+        assert "icon-top-right-fallen_br" in icon_user_resp.headers["etag"]
 
         # 3c. Invalid position or variant query params return 422 VALIDATION_ERROR
         bad_pos = await client.get(
