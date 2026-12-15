@@ -41,7 +41,11 @@ from app.schemas.timeline_reaction import (
     ClipTimelineReactionToggleResponse,
 )
 from app.services.clip_service import ClipService
-from app.services.clip_watermark_service import ClipWatermarkService
+from app.services.clip_watermark_service import (
+    ClipWatermarkService,
+    WatermarkPosition,
+    WatermarkVariant,
+)
 from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.report_service import ReportService
 from app.services.storage_service import StorageService
@@ -428,15 +432,22 @@ async def download_watermarked_clip(
     clip_id: UUID,
     current_user: OptionalUserDep,
     watermark_service: ClipWatermarkServiceDep,
+    position: Annotated[WatermarkPosition, Query()] = "bottom-left",
+    variant: Annotated[WatermarkVariant, Query()] = "full",
+    include_username: Annotated[bool, Query()] = False,
 ) -> StreamingResponse:
     """Stream the FFmpeg-watermarked MP4 video as a downloadable attachment."""
     download = await watermark_service.prepare_download(
         clip_id,
         current_user=current_user,
+        position=position,
+        variant=variant,
+        include_username=include_username,
     )
     headers = {
         "Content-Disposition": f'attachment; filename="{download.filename}"',
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-cache",
+        "ETag": download.etag,
     }
     if download.content_length is not None:
         headers["Content-Length"] = str(download.content_length)

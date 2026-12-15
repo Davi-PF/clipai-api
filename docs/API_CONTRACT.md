@@ -1167,19 +1167,29 @@ Realiza toggle atômico da reação do usuário autenticado em `(clip_id, timest
 ---
 
 ### 7.12. `GET /api/v1/clips/{clip_id}/download`
-Baixa o clipe em formato MP4 com a marca d'água oficial da ClipAI (`app/assets/clipai-watermark.png`) gravada permanentemente no canto inferior esquerdo via FFmpeg (`scale2ref` + `overlay`, `libx264`, `-preset veryfast`, `-crf 22`, `-pix_fmt yuv420p`, `-c:a copy`, `-movflags +faststart`).
-- **Cache e Concorrência:** O resultado é armazenado em cache no Cloudflare R2 em `watermarked/{clip_id}.mp4` para evitar reprocessamento em downloads subsequentes. Um lock assíncrono em memória por `clip_id` impede execuções paralelas duplicadas do FFmpeg para o mesmo vídeo.
+Baixa o clipe em formato MP4 com a marca d'água oficial da **CLIPAÍ** (transparência discreta de ~40% + sombra suave) gravada permanentemente no vídeo via FFmpeg (`scale2ref` + `overlay`, `libx264`, `-preset veryfast`, `-crf 22`, `-pix_fmt yuv420p`, `-c:a copy`, `-movflags +faststart`).
+- **Query Params (opcionais e retrocompatíveis):**
+  - `position` (`"bottom-left"` | `"bottom-right"` | `"top-left"` | `"top-right"`, default: `"bottom-left"`): canto de ancoragem com margem proporcional (`2.5%` da largura):
+    - `bottom-left`: `x=W*0.025:y=H-h-W*0.025`
+    - `bottom-right`: `x=W-w-W*0.025:y=H-h-W*0.025`
+    - `top-left`: `x=W*0.025:y=W*0.025`
+    - `top-right`: `x=W-w-W*0.025:y=W*0.025`
+  - `variant` (`"full"` | `"icon"`, default: `"full"`): `"full"` usa emblema + wordmark **CLIPAÍ** (`app/assets/clipai-watermark.png`); `"icon"` usa apenas o emblema triangular oficial (`app/assets/clipai-watermark-icon.png`).
+  - `include_username` (`boolean`, default: `false`): quando `true`, compõe `@<clip.author.username>` via Pillow (em Bebas Neue, opacidade ~40% com drop-shadow) ao lado da marca d'água num PNG temporário passado ao filtro `overlay`, sem depender de `drawtext`/FreeType.
+- **Cache, `ETag` e Concorrência:** O resultado é armazenado em cache no Cloudflare R2 em `watermarked/{version}/{variant}/{position}/{username|none}/{clip_id}.mp4` (onde `version` inclui o hash SHA-256 curto do PNG base), evitando colisões entre combinações e reprocessamento em downloads subsequentes. Um lock assíncrono em memória por chave de cache impede execuções paralelas duplicadas do FFmpeg para a mesma variante.
 - **Preservação do Player Web:** O campo `video_url` original do clipe permanece intacto, evitando sobreposição duplicada de marca d'água no player web.
 - **Auth:** Opcional (Bearer JWT necessário para clipes com `privacy = 'friends'`; respeita as mesmas regras de visibilidade do clipe)
 - **Response `200 OK` (Streaming binário `video/mp4`):**
   - `Content-Type: video/mp4`
   - `Content-Disposition: attachment; filename="clipai-{clip_id}.mp4"`
   - `Content-Length: <tamanho_em_bytes>` (quando disponível no storage)
-  - `Cache-Control: private, max-age=3600`
+  - `Cache-Control: private, no-cache`
+  - `ETag: "<version>-<variant>-<position>-<username|none>"`
 - **Erros:**
   - `403 FORBIDDEN` (clipe restrito a amigos sem permissão)
   - `404 RESOURCE_NOT_FOUND` (clipe inexistente ou com `status != 'ready'`)
-  - `502 WATERMARK_PROCESSING_FAILED` (falha na codificação FFmpeg)
+  - `422 VALIDATION_ERROR` (`position` ou `variant` fora dos valores aceitos)
+  - `502 WATERMARK_PROCESSING_FAILED` (falha ou timeout na codificação FFmpeg)
   - `502` / `503 STORAGE_UNAVAILABLE` (indisponibilidade temporária do Cloudflare R2)
   - `503 WATERMARK_PROCESSING_UNAVAILABLE` (binário `ffmpeg` ou asset PNG indisponível no servidor)
 

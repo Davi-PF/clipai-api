@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import Any
@@ -29,7 +30,8 @@ _THUMBNAIL_EXTENSION_BY_MIME: dict[str, str] = {
 }
 _NOT_FOUND_ERROR_CODES: frozenset[str] = frozenset({"404", "NoSuchKey", "NotFound"})
 _STORAGE_UNAVAILABLE_CODE = "STORAGE_UNAVAILABLE"
-WATERMARKED_VIDEO_CACHE_VERSION = "v2"
+WATERMARKED_VIDEO_CACHE_VERSION = "v3"
+_SAFE_CACHE_SEGMENT_RE = re.compile(r"[^a-z0-9_.-]+")
 
 
 @dataclass(frozen=True)
@@ -92,14 +94,31 @@ class StorageService:
         return f"avatars/{user_id}/avatar-{avatar_uuid}.{extension}"
 
     @staticmethod
+    def sanitize_cache_segment(value: str | None) -> str:
+        """Normalize an optional cache key segment (e.g. username) to safe lowercase chars."""
+        if not value:
+            return "none"
+        cleaned = _SAFE_CACHE_SEGMENT_RE.sub("_", value.strip().lstrip("@").lower()).strip("_")
+        return cleaned or "none"
+
+    @staticmethod
     def build_watermarked_video_key(
         clip_id: UUID,
         *,
         version: str = WATERMARKED_VIDEO_CACHE_VERSION,
+        position: str = "bottom-left",
+        variant: str = "full",
+        username: str | None = None,
     ) -> str:
         """Build deterministic versioned R2 cache key for a watermarked clip download."""
         clean_version = version.strip().strip("/") or WATERMARKED_VIDEO_CACHE_VERSION
-        return f"watermarked/{clean_version}/{clip_id}.mp4"
+        clean_variant = variant.strip().strip("/") or "full"
+        clean_position = position.strip().strip("/") or "bottom-left"
+        clean_username = StorageService.sanitize_cache_segment(username)
+        return (
+            f"watermarked/{clean_version}/{clean_variant}/{clean_position}/"
+            f"{clean_username}/{clip_id}.mp4"
+        )
 
     async def generate_presigned_upload_url(
         self,
