@@ -359,8 +359,19 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
         assert second_resp.headers["etag"] == first_resp.headers["etag"]
         assert len(ffmpeg_calls) == 1
 
-        # 3b. Query params: all 4 corner positions, icon variant, and include_username
-        for pos in ("bottom-right", "top-left", "top-right"):
+        # 3b. Query params: all 9 grid positions, icon variant, and include_username
+        extra_positions = (
+            "top-left",
+            "top-center",
+            "top-right",
+            "middle-left",
+            "center",
+            "middle-right",
+            "bottom-center",
+            "bottom-right",
+        )
+        grid_etags: set[str] = {first_resp.headers["etag"]}
+        for pos in extra_positions:
             pos_resp = await client.get(
                 f"/api/v1/clips/{public_clip.id}/download",
                 params={"position": pos},
@@ -368,6 +379,8 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
             assert pos_resp.status_code == status.HTTP_200_OK
             assert build_watermark_filter_complex(pos) in ffmpeg_calls[-1]
             assert f"full-{pos}-none" in pos_resp.headers["etag"]
+            grid_etags.add(pos_resp.headers["etag"])
+        assert len(grid_etags) == 9
 
         icon_resp = await client.get(
             f"/api/v1/clips/{public_clip.id}/download",
@@ -404,16 +417,16 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
 
         icon_user_resp = await client.get(
             f"/api/v1/clips/{public_clip.id}/download",
-            params={"variant": "icon", "include_username": "true", "position": "top-right"},
+            params={"variant": "icon", "include_username": "true", "position": "bottom-center"},
         )
         assert icon_user_resp.status_code == status.HTTP_200_OK
-        assert build_watermark_filter_complex("top-right", stacked=True) in ffmpeg_calls[-1]
-        assert "icon-top-right-fallen_br" in icon_user_resp.headers["etag"]
+        assert build_watermark_filter_complex("bottom-center", stacked=True) in ffmpeg_calls[-1]
+        assert "icon-bottom-center-fallen_br" in icon_user_resp.headers["etag"]
 
         # 3c. Invalid position or variant query params return 422 VALIDATION_ERROR
         bad_pos = await client.get(
             f"/api/v1/clips/{public_clip.id}/download",
-            params={"position": "center"},
+            params={"position": "diagonal"},
         )
         assert bad_pos.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert bad_pos.json()["error"]["code"] == "VALIDATION_ERROR"

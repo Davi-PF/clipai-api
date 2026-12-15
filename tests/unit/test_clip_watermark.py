@@ -128,13 +128,20 @@ def test_watermark_png_assets_subtle_opacity_variants_and_username_composition(
         WATERMARK_ICON_ASSET_PATH
     )
 
-    # Pillow composition stacks '@username' below the watermark aligned to the chosen corner
+    # Pillow composition stacks '@username' below the watermark aligned by grid column (L/C/R)
     composed_left = tmp_path / "composed-full-left.png"
     compose_watermark_with_username(
         WATERMARK_ASSET_PATH,
         "@fallen_br",
         composed_left,
         position="bottom-left",
+    )
+    composed_center = tmp_path / "composed-full-center.png"
+    compose_watermark_with_username(
+        WATERMARK_ASSET_PATH,
+        "@fallen_br",
+        composed_center,
+        position="center",
     )
     composed_right = tmp_path / "composed-full-right.png"
     compose_watermark_with_username(
@@ -146,11 +153,13 @@ def test_watermark_png_assets_subtle_opacity_variants_and_username_composition(
     with (
         Image.open(WATERMARK_ASSET_PATH) as base_img,
         Image.open(composed_left) as left_img,
+        Image.open(composed_center) as center_img,
         Image.open(composed_right) as right_img,
     ):
         assert left_img.mode == "RGBA"
         assert left_img.height > base_img.height
         assert left_img.width == base_img.width
+        assert center_img.size == left_img.size
         assert right_img.size == left_img.size
         _, max_alpha = left_img.getchannel("A").getextrema()
         assert 90 <= max_alpha <= 115
@@ -158,44 +167,61 @@ def test_watermark_png_assets_subtle_opacity_variants_and_username_composition(
         left_bottom_bbox = left_img.crop(
             (0, base_img.height, left_img.width, left_img.height)
         ).getbbox()
+        center_bottom_bbox = center_img.crop(
+            (0, base_img.height, center_img.width, center_img.height)
+        ).getbbox()
         right_bottom_bbox = right_img.crop(
             (0, base_img.height, right_img.width, right_img.height)
         ).getbbox()
         assert left_bottom_bbox is not None
+        assert center_bottom_bbox is not None
         assert right_bottom_bbox is not None
-        assert left_bottom_bbox[0] < right_bottom_bbox[0]
-        assert right_bottom_bbox[2] > left_bottom_bbox[2]
+        assert left_bottom_bbox[0] < center_bottom_bbox[0] < right_bottom_bbox[0]
+        assert left_bottom_bbox[2] < center_bottom_bbox[2] < right_bottom_bbox[2]
 
-    # Icon variant with wider '@username' aligns the icon left on top-left and right on top-right
+    # Icon variant with wider '@username' aligns the icon left, center, or right by grid column
     composed_icon_left = tmp_path / "composed-icon-left.png"
     compose_watermark_with_username(
         WATERMARK_ICON_ASSET_PATH,
         "@fallen_br",
         composed_icon_left,
-        position="top-left",
+        position="middle-left",
+    )
+    composed_icon_center = tmp_path / "composed-icon-center.png"
+    compose_watermark_with_username(
+        WATERMARK_ICON_ASSET_PATH,
+        "@fallen_br",
+        composed_icon_center,
+        position="top-center",
     )
     composed_icon_right = tmp_path / "composed-icon-right.png"
     compose_watermark_with_username(
         WATERMARK_ICON_ASSET_PATH,
         "@fallen_br",
         composed_icon_right,
-        position="top-right",
+        position="middle-right",
         font_path=tmp_path / "missing-font.ttf",
     )
     with (
         Image.open(WATERMARK_ICON_ASSET_PATH) as icon_img,
         Image.open(composed_icon_left) as icon_left_img,
+        Image.open(composed_icon_center) as icon_center_img,
         Image.open(composed_icon_right) as icon_right_img,
     ):
         assert icon_left_img.height > icon_img.height
+        assert icon_center_img.height > icon_img.height
         assert icon_right_img.height > icon_img.height
         icon_left_top = icon_left_img.crop((0, 0, icon_left_img.width, icon_img.height)).getbbox()
+        icon_center_top = icon_center_img.crop(
+            (0, 0, icon_center_img.width, icon_img.height)
+        ).getbbox()
         icon_right_top = icon_right_img.crop(
             (0, 0, icon_right_img.width, icon_img.height)
         ).getbbox()
         assert icon_left_top is not None
+        assert icon_center_top is not None
         assert icon_right_top is not None
-        assert icon_left_top[0] < icon_right_top[0]
+        assert icon_left_top[0] < icon_center_top[0] < icon_right_top[0]
         assert icon_right_top[2] >= icon_right_img.width - 10
 
 
@@ -406,19 +432,38 @@ async def test_clip_watermark_service_positions_variants_username_concurrency_an
     chunks = [chunk async for chunk in res_c.stream]
     assert b"".join(chunks) == b"watermarked-mp4-data"
 
-    # 4. All 4 corner positions produce exact overlay coordinates and distinct cache keys
-    all_positions: tuple[WatermarkPosition, ...] = (
-        "bottom-left",
-        "bottom-right",
+    # 4. All 9 grid positions produce exact overlay coordinates and distinct cache keys & ETags
+    expected_grid_coords: dict[WatermarkPosition, str] = {
+        "top-left": "x=W*0.025:y=W*0.025",
+        "top-center": "x=(W-w)/2:y=W*0.025",
+        "top-right": "x=W-w-W*0.025:y=W*0.025",
+        "middle-left": "x=W*0.025:y=(H-h)/2",
+        "center": "x=(W-w)/2:y=(H-h)/2",
+        "middle-right": "x=W-w-W*0.025:y=(H-h)/2",
+        "bottom-left": "x=W*0.025:y=H-h-W*0.025",
+        "bottom-center": "x=(W-w)/2:y=H-h-W*0.025",
+        "bottom-right": "x=W-w-W*0.025:y=H-h-W*0.025",
+    }
+    assert expected_grid_coords == OVERLAY_COORDS_BY_POSITION
+    extra_positions: tuple[WatermarkPosition, ...] = (
         "top-left",
+        "top-center",
         "top-right",
+        "middle-left",
+        "center",
+        "middle-right",
+        "bottom-center",
+        "bottom-right",
     )
-    for pos in all_positions[1:]:
+    seen_etags: set[str] = {res_a.etag}
+    for pos in extra_positions:
         pos_res = await service.prepare_download(clip.id, position=pos)
         expected_filter = build_watermark_filter_complex(pos)
-        assert OVERLAY_COORDS_BY_POSITION[pos] in expected_filter
+        assert expected_grid_coords[pos] in expected_filter
         assert expected_filter in captured_commands[-1]
         assert f"full-{pos}-none" in pos_res.etag
+        seen_etags.add(pos_res.etag)
+    assert len(seen_etags) == 9
 
     # 5. Icon variant uses clipai-watermark-icon.png and generates a separate cache entry
     icon_res = await service.prepare_download(clip.id, variant="icon", position="top-right")
