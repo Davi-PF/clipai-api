@@ -25,7 +25,17 @@ from app.services.storage_service import WATERMARKED_VIDEO_CACHE_VERSION, Storag
 
 logger = logging.getLogger(__name__)
 
-WatermarkPosition = Literal["bottom-left", "bottom-right", "top-left", "top-right"]
+WatermarkPosition = Literal[
+    "top-left",
+    "top-center",
+    "top-right",
+    "middle-left",
+    "center",
+    "middle-right",
+    "bottom-left",
+    "bottom-center",
+    "bottom-right",
+]
 WatermarkVariant = Literal["full", "icon"]
 
 _ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
@@ -35,16 +45,26 @@ WATERMARK_FONT_PATH = _ASSETS_DIR / "BebasNeue-Regular.ttf"
 WATERMARK_OPACITY_ALPHA = 102  # ~40% of 255
 
 OVERLAY_COORDS_BY_POSITION: dict[WatermarkPosition, str] = {
-    "bottom-left": "x=W*0.025:y=H-h-W*0.025",
-    "bottom-right": "x=W-w-W*0.025:y=H-h-W*0.025",
     "top-left": "x=W*0.025:y=W*0.025",
+    "top-center": "x=(W-w)/2:y=W*0.025",
     "top-right": "x=W-w-W*0.025:y=W*0.025",
+    "middle-left": "x=W*0.025:y=(H-h)/2",
+    "center": "x=(W-w)/2:y=(H-h)/2",
+    "middle-right": "x=W-w-W*0.025:y=(H-h)/2",
+    "bottom-left": "x=W*0.025:y=H-h-W*0.025",
+    "bottom-center": "x=(W-w)/2:y=H-h-W*0.025",
+    "bottom-right": "x=W-w-W*0.025:y=H-h-W*0.025",
 }
 
 
 WATERMARK_HEIGHT_RATIO = 0.045
 WATERMARK_STACKED_HEIGHT_RATIO = 0.068
-_RIGHT_ALIGNED_POSITIONS: frozenset[WatermarkPosition] = frozenset({"top-right", "bottom-right"})
+_CENTER_ALIGNED_POSITIONS: frozenset[WatermarkPosition] = frozenset(
+    {"top-center", "center", "bottom-center"}
+)
+_RIGHT_ALIGNED_POSITIONS: frozenset[WatermarkPosition] = frozenset(
+    {"top-right", "middle-right", "bottom-right"}
+)
 
 
 def build_watermark_filter_complex(
@@ -122,6 +142,15 @@ def _load_username_font(font_path: Path, size: int) -> ImageFont.FreeTypeFont | 
     return ImageFont.load_default(size=size)
 
 
+def _resolve_horizontal_x(position: WatermarkPosition, canvas_w: int, item_w: int) -> int:
+    """Compute horizontal offset aligning an item left, center, or right by grid column."""
+    if position in _RIGHT_ALIGNED_POSITIONS:
+        return canvas_w - item_w
+    if position in _CENTER_ALIGNED_POSITIONS:
+        return (canvas_w - item_w) // 2
+    return 0
+
+
 def compose_watermark_with_username(
     base_asset_path: Path,
     username_label: str,
@@ -187,10 +216,9 @@ def compose_watermark_with_username(
     vertical_gap = 6
     canvas_w = max(base_img.width, subtle_row.width)
     canvas_h = base_img.height + vertical_gap + subtle_row.height
-    align_right = position in _RIGHT_ALIGNED_POSITIONS
 
-    base_x = canvas_w - base_img.width if align_right else 0
-    text_row_x = canvas_w - subtle_row.width if align_right else 0
+    base_x = _resolve_horizontal_x(position, canvas_w, base_img.width)
+    text_row_x = _resolve_horizontal_x(position, canvas_w, subtle_row.width)
 
     combined = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
     combined.alpha_composite(base_img, (base_x, 0))
