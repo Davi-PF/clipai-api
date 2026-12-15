@@ -24,6 +24,8 @@ from app.models.user import User
 from app.routers.clips import get_storage_service
 from app.services.clip_watermark_service import (
     WATERMARK_FILTER_COMPLEX,
+    WATERMARK_ICON_ASSET_PATH,
+    build_watermark_filter_complex,
     compute_watermark_cache_version,
 )
 from app.services.storage_service import StorageService
@@ -341,15 +343,78 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
         expected_cache_key = StorageService.build_watermarked_video_key(
             public_clip.id,
             version=compute_watermark_cache_version(),
+            position="bottom-left",
+            variant="full",
+            username=None,
         )
         assert expected_cache_key in store.objects
         assert f"watermarked/{public_clip.id}.mp4" not in store.objects
+        assert first_resp.headers["cache-control"] == "private, no-cache"
+        assert "full-bottom-left-none" in first_resp.headers["etag"]
 
         # 3. Second download reuses R2 cache without invoking FFmpeg again
         second_resp = await client.get(f"/api/v1/clips/{public_clip.id}/download")
         assert second_resp.status_code == status.HTTP_200_OK
         assert second_resp.content == b"watermarked-mp4-binary-payload"
+        assert second_resp.headers["etag"] == first_resp.headers["etag"]
         assert len(ffmpeg_calls) == 1
+
+        # 3b. Query params: all 4 corner positions, icon variant, and include_username
+        for pos in ("bottom-right", "top-left", "top-right"):
+            pos_resp = await client.get(
+                f"/api/v1/clips/{public_clip.id}/download",
+                params={"position": pos},
+            )
+            assert pos_resp.status_code == status.HTTP_200_OK
+            assert build_watermark_filter_complex(pos) in ffmpeg_calls[-1]
+            assert f"full-{pos}-none" in pos_resp.headers["etag"]
+
+        icon_resp = await client.get(
+            f"/api/v1/clips/{public_clip.id}/download",
+            params={"variant": "icon", "position": "top-left"},
+        )
+        assert icon_resp.status_code == status.HTTP_200_OK
+        assert str(WATERMARK_ICON_ASSET_PATH) in ffmpeg_calls[-1]
+        assert "icon-top-left-none" in icon_resp.headers["etag"]
+        icon_cache_key = StorageService.build_watermarked_video_key(
+            public_clip.id,
+            version=compute_watermark_cache_version(WATERMARK_ICON_ASSET_PATH),
+            position="top-left",
+            variant="icon",
+            username=None,
+        )
+        assert icon_cache_key in store.objects
+
+        user_resp = await client.get(
+            f"/api/v1/clips/{public_clip.id}/download",
+            params={"include_username": "true", "position": "bottom-right"},
+        )
+        assert user_resp.status_code == status.HTTP_200_OK
+        assert "full-bottom-right-fallen_br" in user_resp.headers["etag"]
+        assert user_resp.headers["etag"] != first_resp.headers["etag"]
+        user_cache_key = StorageService.build_watermarked_video_key(
+            public_clip.id,
+            version=compute_watermark_cache_version(),
+            position="bottom-right",
+            variant="full",
+            username="fallen_br",
+        )
+        assert user_cache_key in store.objects
+
+        # 3c. Invalid position or variant query params return 422 VALIDATION_ERROR
+        bad_pos = await client.get(
+            f"/api/v1/clips/{public_clip.id}/download",
+            params={"position": "center"},
+        )
+        assert bad_pos.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert bad_pos.json()["error"]["code"] == "VALIDATION_ERROR"
+
+        bad_variant = await client.get(
+            f"/api/v1/clips/{public_clip.id}/download",
+            params={"variant": "mini"},
+        )
+        assert bad_variant.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert bad_variant.json()["error"]["code"] == "VALIDATION_ERROR"
 
         # 4. Original clip detail video_url remains untouched (no duplicate watermark in web player)
         detail_resp = await client.get(f"/api/v1/clips/{public_clip.id}")
@@ -359,6 +424,7 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
         )
 
         # 5. Friends-only clip respects privacy (403 for stranger, 200 for accepted friend)
+        calls_before_friend = len(ffmpeg_calls)
         stranger_resp = await client.get(
             f"/api/v1/clips/{friends_clip.id}/download",
             headers=stranger_headers,
@@ -374,7 +440,7 @@ async def test_watermarked_download_encodes_caches_preserves_video_url_and_handl
             friend_resp.headers["content-disposition"]
             == f'attachment; filename="clipai-{friends_clip.id}.mp4"'
         )
-        assert len(ffmpeg_calls) == 2
+        assert len(ffmpeg_calls) == calls_before_friend + 1
 
         # 6. FFmpeg process failure maps cleanly to 502 WATERMARK_PROCESSING_FAILED
         store.objects.pop(expected_cache_key, None)

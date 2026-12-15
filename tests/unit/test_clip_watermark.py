@@ -1,4 +1,4 @@
-"""Unit tests for watermark PNG asset, StorageService cache helpers, and ClipWatermarkService."""
+"""Unit tests for watermark PNG assets, StorageService cache helpers, and ClipWatermarkService."""
 
 import asyncio
 import io
@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import pytest
 from botocore.exceptions import BotoCoreError, ClientError
+from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -21,10 +22,16 @@ from app.core.exceptions import AppError
 from app.models.clip import Clip
 from app.models.user import User
 from app.services.clip_watermark_service import (
+    OVERLAY_COORDS_BY_POSITION,
     WATERMARK_ASSET_PATH,
     WATERMARK_FILTER_COMPLEX,
+    WATERMARK_FONT_PATH,
+    WATERMARK_ICON_ASSET_PATH,
     ClipWatermarkService,
+    WatermarkPosition,
     _ClipWatermarkLockRegistry,
+    build_watermark_filter_complex,
+    compose_watermark_with_username,
     compute_watermark_cache_version,
 )
 from app.services.storage_service import WATERMARKED_VIDEO_CACHE_VERSION, StorageService
@@ -53,6 +60,7 @@ def _make_clip(
     status: str = "ready",
     privacy: str = "public",
     mime_type: str = "video/mp4",
+    attach_author: bool = True,
 ) -> Clip:
     now = datetime.now(UTC)
     clip_id = uuid4()
@@ -75,41 +83,94 @@ def _make_clip(
         views_count=10,
         likes_count=2,
         favorites_count=1,
+        author=owner if attach_author else None,
         created_at=now,
         updated_at=now,
     )
 
 
-def test_watermark_png_asset_exists_and_is_valid_rgba_png() -> None:
-    """Confirm bundled clipai-watermark.png exists and is a valid high-res RGBA PNG."""
+def test_watermark_png_assets_subtle_opacity_variants_and_username_composition(
+    tmp_path: Path,
+) -> None:
+    """Verify full/icon PNGs have ~40% subtle alpha and Pillow composes @username."""
     assert WATERMARK_ASSET_PATH.is_file()
-    raw = WATERMARK_ASSET_PATH.read_bytes()
-    assert raw[:8] == b"\x89PNG\r\n\x1a\n"
-    assert raw[12:16] == b"IHDR"
-    width, height, bit_depth, color_type = struct.unpack(">IIBB", raw[16:26])
-    assert width >= 400
-    assert height >= 160
-    assert width > height
-    assert bit_depth == 8
-    assert color_type == 6  # RGBA with alpha transparency
+    assert WATERMARK_ICON_ASSET_PATH.is_file()
+    assert WATERMARK_FONT_PATH.is_file()
 
-    version = compute_watermark_cache_version(WATERMARK_ASSET_PATH)
-    assert version.startswith(f"{WATERMARKED_VIDEO_CACHE_VERSION}-")
-    assert len(version) == len(WATERMARKED_VIDEO_CACHE_VERSION) + 1 + 8
+    for asset_path, expect_wide in (
+        (WATERMARK_ASSET_PATH, True),
+        (WATERMARK_ICON_ASSET_PATH, False),
+    ):
+        raw = asset_path.read_bytes()
+        assert raw[:8] == b"\x89PNG\r\n\x1a\n"
+        assert raw[12:16] == b"IHDR"
+        width, height, bit_depth, color_type = struct.unpack(">IIBB", raw[16:26])
+        assert height >= 160
+        assert bit_depth == 8
+        assert color_type == 6  # RGBA with alpha transparency
+        if expect_wide:
+            assert width > height * 2
+        else:
+            assert abs(width - height) <= 10
+
+        with Image.open(asset_path) as img:
+            rgba = img.convert("RGBA")
+            min_alpha, max_alpha = rgba.getchannel("A").getextrema()
+            assert min_alpha == 0
+            assert 90 <= max_alpha <= 115  # ~40% subtle opacity (102/255)
+
+        version = compute_watermark_cache_version(asset_path)
+        assert version.startswith(f"{WATERMARKED_VIDEO_CACHE_VERSION}-")
+        assert len(version) == len(WATERMARKED_VIDEO_CACHE_VERSION) + 1 + 8
+
+    # Full and icon assets produce distinct content hashes
+    assert compute_watermark_cache_version(WATERMARK_ASSET_PATH) != compute_watermark_cache_version(
+        WATERMARK_ICON_ASSET_PATH
+    )
+
+    # Pillow composition appends '@username' cleanly while preserving height and ~40% alpha
+    composed_full = tmp_path / "composed-full.png"
+    compose_watermark_with_username(WATERMARK_ASSET_PATH, "@fallen_br", composed_full)
+    with Image.open(WATERMARK_ASSET_PATH) as base_img, Image.open(composed_full) as out_img:
+        assert out_img.mode == "RGBA"
+        assert out_img.height == base_img.height
+        assert out_img.width > base_img.width
+        _, max_alpha = out_img.getchannel("A").getextrema()
+        assert 90 <= max_alpha <= 115
+
+    # Fallback default font path also composes cleanly when TTF is missing
+    composed_fallback = tmp_path / "composed-fallback.png"
+    compose_watermark_with_username(
+        WATERMARK_ICON_ASSET_PATH,
+        "@fer_br",
+        composed_fallback,
+        font_path=tmp_path / "missing-font.ttf",
+    )
+    assert composed_fallback.is_file()
+    assert composed_fallback.stat().st_size > 0
 
 
 async def test_storage_service_watermarked_cache_and_streaming_helpers(
     test_settings: Settings,
     tmp_path: Path,
 ) -> None:
-    """Verify R2 object_exists, download_file, upload_file, and open_download_stream."""
+    """Verify R2 versioned cache key, object_exists, download_file, upload_file, and streaming."""
     s3_mock = MagicMock()
     storage = StorageService(settings=test_settings, s3_client=s3_mock)
     clip_id = uuid4()
     cache_key = StorageService.build_watermarked_video_key(clip_id)
-    assert cache_key == f"watermarked/{WATERMARKED_VIDEO_CACHE_VERSION}/{clip_id}.mp4"
-    custom_key = StorageService.build_watermarked_video_key(clip_id, version="v2-deadbeef")
-    assert custom_key == f"watermarked/v2-deadbeef/{clip_id}.mp4"
+    assert cache_key == (
+        f"watermarked/{WATERMARKED_VIDEO_CACHE_VERSION}/full/bottom-left/none/{clip_id}.mp4"
+    )
+    custom_key = StorageService.build_watermarked_video_key(
+        clip_id,
+        version="v3-deadbeef",
+        position="top-right",
+        variant="icon",
+        username="@FalleN_BR",
+    )
+    assert custom_key == f"watermarked/v3-deadbeef/icon/top-right/fallen_br/{clip_id}.mp4"
+    assert StorageService.sanitize_cache_segment("@@@") == "none"
 
     # object_exists -> True, False on 404, 503 on non-404 ClientError and BotoCoreError
     s3_mock.head_object.return_value = {"ContentLength": 123}
@@ -187,19 +248,19 @@ async def test_storage_service_watermarked_cache_and_streaming_helpers(
     assert stream_err.value.status_code == 502
 
 
-async def test_clip_watermark_service_ffmpeg_cache_concurrency_and_errors(
+async def test_clip_watermark_service_positions_variants_username_concurrency_and_errors(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """Verify FFmpeg overlay execution, cache reuse, per-clip lock, and 404/403/502/503 errors."""
+    """Verify 4 corner positions, full/icon variants, @username overlay, locking, and errors."""
     session = AsyncMock(spec=AsyncSession)
     storage = MagicMock(spec=StorageService)
     locks = _ClipWatermarkLockRegistry()
     service = ClipWatermarkService(session=session, storage_service=storage, lock_registry=locks)
     service._clip_repo = AsyncMock()
 
-    owner = _make_user("owner")
-    viewer = _make_user("viewer")
+    owner = _make_user("owner_br")
+    viewer = _make_user("viewer_br")
     clip = _make_clip(owner, mime_type="video/webm")
 
     # 1. Missing and non-ready clip -> 404
@@ -228,6 +289,7 @@ async def test_clip_watermark_service_ffmpeg_cache_concurrency_and_errors(
     service._clip_repo.get_by_id.return_value = clip
     cached_store: dict[str, bytes] = {}
     captured_commands: list[tuple[str, ...]] = []
+    captured_overlay_paths: list[str] = []
 
     async def _fake_exists(key: str) -> bool:
         return key in cached_store
@@ -262,6 +324,9 @@ async def test_clip_watermark_service_ffmpeg_cache_concurrency_and_errors(
         assert kwargs["timeout"] == 120
         assert "shell" not in kwargs
         captured_commands.append(tuple(cmd))
+        overlay_input = cmd[5]
+        captured_overlay_paths.append(overlay_input)
+        assert Path(overlay_input).is_file()
         time.sleep(0.02)
         Path(cmd[-1]).write_bytes(b"watermarked-mp4-data")
         return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=b"", stderr=b"")
@@ -281,8 +346,10 @@ async def test_clip_watermark_service_ffmpeg_cache_concurrency_and_errors(
     assert "+faststart" in cmd
     assert res_a.filename == f"clipai-{clip.id}.mp4"
     assert res_a.content_type == "video/mp4"
+    assert res_a.etag == res_b.etag
+    assert "full-bottom-left-none" in res_a.etag
     assert res_b.content_length == len(b"watermarked-mp4-data")
-    assert clip.id not in locks._locks
+    assert not locks._locks
 
     # Third call reuses cache immediately without invoking FFmpeg again
     res_c = await service.prepare_download(clip.id, current_user=None)
@@ -290,7 +357,55 @@ async def test_clip_watermark_service_ffmpeg_cache_concurrency_and_errors(
     chunks = [chunk async for chunk in res_c.stream]
     assert b"".join(chunks) == b"watermarked-mp4-data"
 
-    # 4. Error paths: missing asset (503), missing binary (503), non-zero exit/empty output (502)
+    # 4. All 4 corner positions produce exact overlay coordinates and distinct cache keys
+    all_positions: tuple[WatermarkPosition, ...] = (
+        "bottom-left",
+        "bottom-right",
+        "top-left",
+        "top-right",
+    )
+    for pos in all_positions[1:]:
+        pos_res = await service.prepare_download(clip.id, position=pos)
+        expected_filter = build_watermark_filter_complex(pos)
+        assert OVERLAY_COORDS_BY_POSITION[pos] in expected_filter
+        assert expected_filter in captured_commands[-1]
+        assert f"full-{pos}-none" in pos_res.etag
+
+    # 5. Icon variant uses clipai-watermark-icon.png and generates a separate cache entry
+    icon_res = await service.prepare_download(clip.id, variant="icon", position="top-right")
+    assert captured_overlay_paths[-1] == str(WATERMARK_ICON_ASSET_PATH)
+    assert "icon-top-right-none" in icon_res.etag
+
+    # 6. include_username=True composes a temporary Pillow PNG and uses a distinct cache key/ETag
+    user_res = await service.prepare_download(
+        clip.id,
+        variant="full",
+        position="bottom-left",
+        include_username=True,
+    )
+    assert captured_overlay_paths[-1].endswith("watermark-composed.png")
+    assert "full-bottom-left-owner_br" in user_res.etag
+    assert user_res.etag != res_a.etag
+
+    # Fallback to current_user.username when clip.author is None, and 'none' when anonymous
+    authorless_clip = _make_clip(owner, attach_author=False)
+    service._clip_repo.get_by_id.return_value = authorless_clip
+    viewer_fallback_res = await service.prepare_download(
+        authorless_clip.id,
+        current_user=viewer,
+        include_username=True,
+    )
+    assert "full-bottom-left-viewer_br" in viewer_fallback_res.etag
+
+    anon_fallback_res = await service.prepare_download(
+        authorless_clip.id,
+        current_user=None,
+        include_username=True,
+    )
+    assert "full-bottom-left-none" in anon_fallback_res.etag
+
+    # 7. Error paths: missing asset (503), missing binary (503), timeout/non-zero/empty (502)
+    service._clip_repo.get_by_id.return_value = clip
     cached_store.clear()
     missing_asset_service = ClipWatermarkService(
         session=session,
