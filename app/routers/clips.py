@@ -33,7 +33,11 @@ from app.schemas.clip import (
     UploadUrlResponse,
 )
 from app.schemas.common import PaginatedResponse
-from app.schemas.report import ClipReportCreateRequest, ClipReportCreateResponse
+from app.schemas.report import (
+    ClipReportCreateRequest,
+    ClipReportCreateResponse,
+    ClipReportPublicResponse,
+)
 from app.schemas.telemetry import ClipTelemetryRequest, ClipTelemetryResponse
 from app.schemas.timeline_reaction import (
     ClipTimelineReactionsListResponse,
@@ -106,6 +110,7 @@ def get_clip_watermark_service(
 
 CurrentUserDep = Annotated[User, Depends(get_current_user)]
 OptionalUserDep = Annotated[User | None, Depends(get_optional_user)]
+ReportServiceDep = Annotated[ReportService, Depends(get_report_service)]
 TimelineReactionServiceDep = Annotated[
     TimelineReactionService,
     Depends(get_timeline_reaction_service),
@@ -391,6 +396,27 @@ async def report_clip(
         window_seconds=900,
     )
     return await report_service.create_clip_report(clip_id, payload, current_user)
+
+
+@router.post(
+    "/{clip_id}/reports",
+    status_code=status.HTTP_201_CREATED,
+    summary="Cria uma denúncia contra um clipe visível para análise da moderação",
+)
+async def create_clip_report(
+    clip_id: UUID,
+    payload: ClipReportCreateRequest,
+    current_user: CurrentUserDep,
+    report_service: ReportServiceDep,
+) -> ClipReportPublicResponse:
+    """Create a pending moderation report returning only safe public fields."""
+    await check_user_rate_limit(
+        scope="clips_report",
+        user_id=current_user.id,
+        max_requests=5,
+        window_seconds=900,
+    )
+    return await report_service.create_clip_report_public(clip_id, payload, current_user)
 
 
 @router.get(
