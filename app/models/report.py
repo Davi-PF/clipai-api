@@ -22,7 +22,8 @@ class ClipReport(TimestampMixin, Base):
     __tablename__ = "clip_reports"
     __table_args__ = (
         CheckConstraint(
-            "reason IN ('spam', 'inappropriate_content', 'harassment', 'copyright', 'other')",
+            "reason IN ('spam', 'harassment', 'hate_speech', "
+            "'inappropriate_content', 'copyright', 'other')",
             name="reason_valid",
         ),
         CheckConstraint(
@@ -38,6 +39,8 @@ class ClipReport(TimestampMixin, Base):
         ),
         Index("ix_clip_reports_status_created", "status", desc("created_at")),
         Index("ix_clip_reports_clip_id", "clip_id"),
+        Index("ix_clip_reports_reporter_id", "reporter_id"),
+        Index("ix_clip_reports_created_at", desc("created_at")),
     )
 
     id: Mapped[UUID] = mapped_column(
