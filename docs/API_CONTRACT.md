@@ -1085,32 +1085,38 @@ Registra ou atualiza de forma idempotente (upsert por `(clip_id, session_token)`
 
 ---
 
-### 7.10. `POST /api/v1/clips/{clip_id}/report`
-Registra uma denúncia contra um clipe pronto (`status = 'ready'`). Impede auto-denúncia e bloqueia duplicidade enquanto já existir uma denúncia `pending` do mesmo usuário para o mesmo clipe.
-- **Auth:** Bearer JWT obrigatório (`is_email_verified = true`, Rate limit: `5 req / 15 minutos` por `user_id`)
+### 7.10. `POST /api/v1/clips/{clip_id}/report` (legado) e `POST /api/v1/clips/{clip_id}/reports`
+Registra uma denúncia contra um clipe pronto (`status = 'ready'`) e visível ao usuário. Impede autodenúncia (`400`), retorna `404` para clipes inexistentes, não prontos ou restritos a amigos quando o solicitante não é amigo do autor, e bloqueia duplicidade enquanto já existir uma denúncia `pending` do mesmo usuário para o mesmo clipe (`409`).
+
+- **Valores aceitos em `reason`:** `"spam"`, `"harassment"`, `"hate_speech"`, `"inappropriate_content"`, `"copyright"` ou `"other"`.
+- **`description`:** opcional (máx. 500 caracteres, sanitizada com `.strip()`). Quando `reason = "other"`, é **obrigatória** com mínimo de **5 caracteres** após `.strip()` (`422` caso contrário).
+
+#### `POST /api/v1/clips/{clip_id}/reports` (recomendado)
+- **Auth:** Bearer JWT obrigatório (Rate limit: `5 req / 15 minutos` por `user_id`)
 - **Request Body:**
 ```json
 {
-  "reason": "inappropriate_content",
+  "reason": "hate_speech",
   "description": "Conteúdo ofensivo no áudio do clipe."
 }
 ```
-> Valores aceitos em `reason`: `"spam"`, `"inappropriate_content"`, `"harassment"`, `"copyright"` ou `"other"`. `description` é opcional (máx. 500 caracteres).
-- **Response `201 Created` (`ClipReportCreateResponse`):**
+- **Response `201 Created` (`ClipReportPublicResponse` — apenas campos seguros do registro):**
 ```json
 {
   "id": "d4e5f6a7-1111-2222-3333-444455556666",
   "clip_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-  "clip_title_snapshot": "Clutch 1v4 de AWP na Mirage",
-  "clip_slug_snapshot": "xK9mP2qR7zA",
-  "reason": "inappropriate_content",
+  "reason": "hate_speech",
   "description": "Conteúdo ofensivo no áudio do clipe.",
   "status": "pending",
-  "created_at": "2026-12-03T15:30:00Z",
-  "message": "Denúncia enviada com sucesso. Nossa equipe analisará o conteúdo."
+  "created_at": "2026-12-18T15:30:00Z"
 }
 ```
-- **Erros:** `400 BAD_REQUEST` (auto-denúncia), `403 EMAIL_NOT_VERIFIED`, `404 RESOURCE_NOT_FOUND` (clipe inexistente ou não pronto), `409 CONFLICT` (já existe denúncia pendente deste usuário para o clipe), `422 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`.
+- **Erros:** `400 BAD_REQUEST` (autodenúncia: `"Você não pode denunciar o próprio clipe."`), `401 INVALID_TOKEN`, `404 RESOURCE_NOT_FOUND` (clipe inexistente, não pronto ou não visível), `409 CONFLICT` (já existe denúncia pendente deste usuário para o clipe), `422 VALIDATION_ERROR`, `429 RATE_LIMIT_EXCEEDED`.
+
+#### `POST /api/v1/clips/{clip_id}/report` (compatibilidade)
+- **Auth:** Bearer JWT obrigatório (`is_email_verified = true`, Rate limit: `5 req / 15 minutos` por `user_id`)
+- **Response `201 Created` (`ClipReportCreateResponse`):** inclui adicionalmente `clip_title_snapshot`, `clip_slug_snapshot` e `message`.
+- **Erros:** os mesmos acima, além de `403 EMAIL_NOT_VERIFIED`.
 
 ---
 
@@ -2010,9 +2016,10 @@ Exclui definitivamente o clipe do banco de dados, marca denúncias pendentes ass
 ---
 
 ### 13.8. `GET /api/v1/admin/users`
-Lista paginada global de contas de usuários com busca por `username`, `display_name` ou `email`, filtro por `is_active` e contagens de clipes e denúncias.
+Lista paginada global de contas de usuários com busca case-insensitive por `username`, `display_name` ou `email` (com escape de caracteres curinga `%`, `_` e `\`), filtro por `is_active` e contagens de clipes e denúncias. Retorna apenas campos seguros (nunca expõe `password_hash`, segredos TOTP ou tokens).
 - **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
-- **Query Params:** `q` (opcional), `is_active` (`boolean`, opcional), `page`, `page_size`
+- **Query Params:** `q` (opcional, máx. 120 chars), `is_active` (`boolean`, opcional), `page` (padrão `1`, `>= 1`), `page_size` (padrão `20`, `1..100`)
+- **Erros:** `401 INVALID_TOKEN`, `403 FORBIDDEN`, `403 ADMIN_STEP_UP_REQUIRED`, `422 VALIDATION_ERROR`.
 - **Response `200 OK` (`PaginatedResponse[AdminUserItemResponse]`):**
 ```json
 {
@@ -2054,6 +2061,81 @@ Suspende (`is_active: false`) ou reativa (`is_active: true`) uma conta de usuár
 ```
 - **Response `200 OK`:** `AdminUserItemResponse` atualizado.
 - **Erros:** `400 BAD_REQUEST` (auto-suspensão), `403 FORBIDDEN` (tentativa de suspender outro admin), `403 ADMIN_STEP_UP_REQUIRED`, `404 RESOURCE_NOT_FOUND`.
+
+---
+
+### 13.10. `GET /api/v1/admin/users/{user_id}/metrics`
+Retorna métricas de perfil e contadores de denúncias de um usuário calculados sob demanda diretamente no banco via queries SQL agregadas (sem N+1). Retorna `0` para contagens vazias e `null` para datas inexistentes.
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
+- **Response `200 OK` (`AdminUserMetricsResponse`):**
+```json
+{
+  "user": {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "username": "fallen_br",
+    "display_name": "FalleN",
+    "avatar_url": "https://cdn.clipai.com.br/avatars/550e8400.webp",
+    "is_admin": false,
+    "is_active": true,
+    "created_at": "2026-11-21T22:00:00Z"
+  },
+  "clips_count": 2,
+  "total_views": 230,
+  "avg_views_per_clip": 115.0,
+  "total_likes_received": 24,
+  "total_favorites_received": 6,
+  "collections_count": 1,
+  "storage_bytes": 16000000,
+  "total_duration_seconds": 50.0,
+  "last_clip_at": "2026-12-18T12:00:00Z",
+  "reports_made_count": 1,
+  "reports_received_count": 3,
+  "reports_received_pending_count": 2
+}
+```
+> **Nota de schema:** o modelo `users` utiliza `is_admin` (não possui coluna `role`) e não armazena `last_login_at`.
+- **Erros:** `401 INVALID_TOKEN`, `403 FORBIDDEN`, `403 ADMIN_STEP_UP_REQUIRED`, `404 RESOURCE_NOT_FOUND`.
+
+---
+
+### 13.11. `GET /api/v1/admin/users/{user_id}/reports`
+Lista paginada de denúncias feitas (`direction=made`) ou recebidas em clipes de autoria do usuário (`direction=received`), ordenadas por `created_at DESC` com eager loading (sem N+1).
+- **Auth:** Bearer JWT obrigatório (`is_admin = true`) + Header `X-Admin-Step-Up`
+- **Query Params:**
+  - `direction` (**obrigatório**): `"made"` ou `"received"`
+  - `page` (opcional, padrão `1`, `>= 1`)
+  - `page_size` (opcional, padrão `20`, `1..50`)
+  - `status` (opcional): `"pending"`, `"resolved"` ou `"dismissed"`
+- **Response `200 OK` (`PaginatedResponse[AdminUserReportItemResponse]`):**
+```json
+{
+  "items": [
+    {
+      "id": "d4e5f6a7-1111-2222-3333-444455556666",
+      "direction": "received",
+      "reason": "hate_speech",
+      "description": "Conteúdo ofensivo no áudio.",
+      "status": "pending",
+      "target_type": "clip",
+      "target_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
+      "target_title": "Ace Mirage",
+      "counterpart": {
+        "id": "660e8400-e29b-41d4-a716-446655440001",
+        "username": "fer_br",
+        "avatar_url": null
+      },
+      "created_at": "2026-12-18T14:00:00Z",
+      "resolved_at": null
+    }
+  ],
+  "page": 1,
+  "page_size": 20,
+  "total": 1,
+  "total_pages": 1
+}
+```
+> Em `direction="received"`, `counterpart` representa o denunciante; em `direction="made"`, representa o autor do clipe (pode ser `null` se o clipe já tiver sido excluído).
+- **Erros:** `401 INVALID_TOKEN`, `403 FORBIDDEN`, `403 ADMIN_STEP_UP_REQUIRED`, `404 RESOURCE_NOT_FOUND`, `422 VALIDATION_ERROR`.
 
 ---
 

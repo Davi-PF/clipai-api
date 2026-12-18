@@ -480,8 +480,8 @@ Armazena códigos temporários de uso único (TTL de **60 segundos**) emitidos p
 | `reviewed_by_id` | `UUID` | Sim | `NULL` | Administrador que analisou — `FOREIGN KEY REFERENCES users(id) ON DELETE SET NULL` |
 | `clip_title_snapshot` | `VARCHAR(120)` | Não | — | Cópia do título do clipe no momento da denúncia |
 | `clip_slug_snapshot` | `VARCHAR(32)` | Não | — | Cópia do slug do clipe no momento da denúncia |
-| `reason` | `VARCHAR(40)` | Não | — | `CHECK (reason IN ('spam', 'inappropriate_content', 'harassment', 'copyright', 'other'))` |
-| `description` | `VARCHAR(500)` | Sim | `NULL` | Detalhes opcionais informados pelo denunciante |
+| `reason` | `VARCHAR(40)` | Não | — | `CHECK (reason IN ('spam', 'harassment', 'hate_speech', 'inappropriate_content', 'copyright', 'other'))` |
+| `description` | `VARCHAR(500)` | Sim | `NULL` | Detalhes opcionais informados pelo denunciante (obrigatória na API com mínimo de 5 caracteres após `.strip()` quando `reason = 'other'`) |
 | `status` | `VARCHAR(20)` | Não | `'pending'` | `CHECK (status IN ('pending', 'resolved', 'dismissed'))` |
 | `resolution_note` | `VARCHAR(500)` | Sim | `NULL` | Nota opcional registrada pelo administrador na revisão |
 | `resolved_at` | `TIMESTAMPTZ` | Sim | `NULL` | Timestamp em que a denúncia foi resolvida ou descartada |
@@ -623,6 +623,8 @@ CREATE UNIQUE INDEX uq_clip_reports_pending_user_clip
     WHERE status = 'pending' AND clip_id IS NOT NULL;
 CREATE INDEX ix_clip_reports_status_created ON clip_reports (status, created_at DESC);
 CREATE INDEX ix_clip_reports_clip_id ON clip_reports (clip_id);
+CREATE INDEX ix_clip_reports_reporter_id ON clip_reports (reporter_id);
+CREATE INDEX ix_clip_reports_created_at ON clip_reports (created_at DESC);
 -- 9. Ponte de Autenticação Desktop: lookup rápido por hash SHA-256 e por usuário
 CREATE UNIQUE INDEX ix_desktop_auth_codes_code_hash ON desktop_auth_codes (code_hash);
 CREATE INDEX ix_desktop_auth_codes_user_id ON desktop_auth_codes (user_id);
