@@ -74,6 +74,9 @@ Qualquer resposta com status `4xx` ou `5xx` segue estritamente este contrato:
 | `422` | `VALIDATION_ERROR` | `"Os dados enviados são inválidos. Verifique os campos e tente novamente."` |
 | `429` | `RATE_LIMIT_EXCEEDED` | `"Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente."` |
 | `500` | `INTERNAL_SERVER_ERROR` | `"Ocorreu um erro interno inesperado. Tente novamente mais tarde."` |
+| `502` | `WATERMARK_PROCESSING_FAILED` | `"Não foi possível gerar o vídeo com marca d'água no momento. Tente novamente mais tarde."` |
+| `502` / `503` | `STORAGE_UNAVAILABLE` | `"Não foi possível consultar o servidor de mídia no momento."` |
+| `503` | `WATERMARK_PROCESSING_UNAVAILABLE` | `"O serviço de processamento de vídeo está temporariamente indisponível. Tente novamente mais tarde."` |
 
 ---
 
@@ -1160,6 +1163,40 @@ Realiza toggle atômico da reação do usuário autenticado em `(clip_id, timest
 }
 ```
 - **Erros:** `401 INVALID_TOKEN` (usuário não autenticado), `403 FORBIDDEN` (clipe restrito a amigos sem acesso), `404 RESOURCE_NOT_FOUND` (clipe inexistente ou não pronto), `422 VALIDATION_ERROR` (emoji inválido, `timestampSeconds` negativo ou acima de `ceil(duration_seconds)`).
+
+---
+
+### 7.12. `GET /api/v1/clips/{clip_id}/download`
+Baixa o clipe em formato MP4 com a marca d'água oficial da **CLIPAÍ** (transparência discreta de ~40% + sombra suave) gravada permanentemente no vídeo via FFmpeg (`scale2ref` + `overlay`, `libx264`, `-preset veryfast`, `-crf 22`, `-pix_fmt yuv420p`, `-c:a copy`, `-movflags +faststart`).
+- **Query Params (opcionais e retrocompatíveis):**
+  - `position` (`"top-left"` | `"top-center"` | `"top-right"` | `"middle-left"` | `"center"` | `"middle-right"` | `"bottom-left"` | `"bottom-center"` | `"bottom-right"`, default: `"bottom-left"`): posição na grade 3×3 com margem proporcional (`2.5%` da largura):
+    - `top-left`: `x=W*0.025:y=W*0.025`
+    - `top-center`: `x=(W-w)/2:y=W*0.025`
+    - `top-right`: `x=W-w-W*0.025:y=W*0.025`
+    - `middle-left`: `x=W*0.025:y=(H-h)/2`
+    - `center`: `x=(W-w)/2:y=(H-h)/2`
+    - `middle-right`: `x=W-w-W*0.025:y=(H-h)/2`
+    - `bottom-left`: `x=W*0.025:y=H-h-W*0.025`
+    - `bottom-center`: `x=(W-w)/2:y=H-h-W*0.025`
+    - `bottom-right`: `x=W-w-W*0.025:y=H-h-W*0.025`
+  - `variant` (`"full"` | `"icon"`, default: `"full"`): `"full"` usa emblema + wordmark **CLIPAÍ** (`app/assets/clipai-watermark.png`); `"icon"` usa apenas o emblema triangular oficial (`app/assets/clipai-watermark-icon.png`).
+  - `include_username` (`boolean`, default: `false`): quando `true`, compõe `@<clip.author.username>` via Pillow (em Bebas Neue, opacidade ~40% com drop-shadow) empilhado abaixo da marca d'água num PNG temporário passado ao filtro `overlay`, alinhado à esquerda, ao centro ou à direita conforme a coluna de `position`.
+- **Cache, `ETag` e Concorrência:** O resultado é armazenado em cache no Cloudflare R2 em `watermarked/{version}/{variant}/{position}/{username|none}/{clip_id}.mp4` (onde `version` inclui o hash SHA-256 curto do PNG base), evitando colisões entre combinações e reprocessamento em downloads subsequentes. Um lock assíncrono em memória por chave de cache impede execuções paralelas duplicadas do FFmpeg para a mesma variante.
+- **Preservação do Player Web:** O campo `video_url` original do clipe permanece intacto, evitando sobreposição duplicada de marca d'água no player web.
+- **Auth:** Opcional (Bearer JWT necessário para clipes com `privacy = 'friends'`; respeita as mesmas regras de visibilidade do clipe)
+- **Response `200 OK` (Streaming binário `video/mp4`):**
+  - `Content-Type: video/mp4`
+  - `Content-Disposition: attachment; filename="clipai-{clip_id}.mp4"`
+  - `Content-Length: <tamanho_em_bytes>` (quando disponível no storage)
+  - `Cache-Control: private, no-cache`
+  - `ETag: "<version>-<variant>-<position>-<username|none>"`
+- **Erros:**
+  - `403 FORBIDDEN` (clipe restrito a amigos sem permissão)
+  - `404 RESOURCE_NOT_FOUND` (clipe inexistente ou com `status != 'ready'`)
+  - `422 VALIDATION_ERROR` (`position` ou `variant` fora dos valores aceitos)
+  - `502 WATERMARK_PROCESSING_FAILED` (falha ou timeout na codificação FFmpeg)
+  - `502` / `503 STORAGE_UNAVAILABLE` (indisponibilidade temporária do Cloudflare R2)
+  - `503 WATERMARK_PROCESSING_UNAVAILABLE` (binário `ffmpeg` ou asset PNG indisponível no servidor)
 
 ---
 

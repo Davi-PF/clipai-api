@@ -4,6 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -40,6 +41,11 @@ from app.schemas.timeline_reaction import (
     ClipTimelineReactionToggleResponse,
 )
 from app.services.clip_service import ClipService
+from app.services.clip_watermark_service import (
+    ClipWatermarkService,
+    WatermarkPosition,
+    WatermarkVariant,
+)
 from app.services.discord_webhook_service import DiscordWebhookService
 from app.services.report_service import ReportService
 from app.services.storage_service import StorageService
@@ -90,11 +96,23 @@ def get_timeline_reaction_service(
     return TimelineReactionService(session=session)
 
 
+def get_clip_watermark_service(
+    session: Annotated[AsyncSession, Depends(get_db)],
+    storage_service: Annotated[StorageService, Depends(get_storage_service)],
+) -> ClipWatermarkService:
+    """Provide ClipWatermarkService dependency."""
+    return ClipWatermarkService(session=session, storage_service=storage_service)
+
+
 CurrentUserDep = Annotated[User, Depends(get_current_user)]
 OptionalUserDep = Annotated[User | None, Depends(get_optional_user)]
 TimelineReactionServiceDep = Annotated[
     TimelineReactionService,
     Depends(get_timeline_reaction_service),
+]
+ClipWatermarkServiceDep = Annotated[
+    ClipWatermarkService,
+    Depends(get_clip_watermark_service),
 ]
 
 
@@ -403,4 +421,38 @@ async def toggle_clip_timeline_reaction(
         clip_id,
         payload,
         current_user=current_user,
+    )
+
+
+@router.get(
+    "/{clip_id}/download",
+    summary="Baixa o clipe em MP4 com a marca d'água oficial da ClipAI gravada",
+)
+async def download_watermarked_clip(
+    clip_id: UUID,
+    current_user: OptionalUserDep,
+    watermark_service: ClipWatermarkServiceDep,
+    position: Annotated[WatermarkPosition, Query()] = "bottom-left",
+    variant: Annotated[WatermarkVariant, Query()] = "full",
+    include_username: Annotated[bool, Query()] = False,
+) -> StreamingResponse:
+    """Stream the FFmpeg-watermarked MP4 video as a downloadable attachment."""
+    download = await watermark_service.prepare_download(
+        clip_id,
+        current_user=current_user,
+        position=position,
+        variant=variant,
+        include_username=include_username,
+    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="{download.filename}"',
+        "Cache-Control": "private, no-cache",
+        "ETag": download.etag,
+    }
+    if download.content_length is not None:
+        headers["Content-Length"] = str(download.content_length)
+    return StreamingResponse(
+        download.stream,
+        media_type=download.content_type,
+        headers=headers,
     )
