@@ -33,6 +33,7 @@ from app.repositories.admin_repository import (
     PlatformGameStat,
     PlatformSummaryStats,
     TopCreatorStat,
+    UserMetricsStats,
     UsersOverviewStats,
 )
 from app.routers.clips import get_storage_service
@@ -46,6 +47,8 @@ class _AdminStore:
         self.users: dict[UUID, User] = {}
         self.clips: dict[UUID, Clip] = {}
         self.reports: dict[UUID, ClipReport] = {}
+        self.collections_by_user: dict[UUID, int] = defaultdict(int)
+        self.friend_pairs: set[frozenset[UUID]] = set()
         self.refresh_tokens: list[RefreshToken] = []
         self.revoked_user_ids: list[UUID] = []
 
@@ -194,6 +197,32 @@ class _FakeReportRepo:
             if r.clip is not None and r.clip.user_id in id_set:
                 counts[r.clip.user_id] += 1
         return dict(counts)
+
+    async def list_user_reports(
+        self,
+        user_id: UUID,
+        *,
+        direction: str,
+        status_filter: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[ClipReport], int]:
+        items: list[ClipReport] = []
+        for report in self._store.reports.values():
+            is_made = direction == "made" and report.reporter_id == user_id
+            is_received = (
+                direction == "received"
+                and report.clip is not None
+                and report.clip.user_id == user_id
+            )
+            if is_made or is_received:
+                items.append(report)
+        if status_filter is not None:
+            items = [r for r in items if r.status == status_filter]
+        items.sort(key=lambda r: r.created_at, reverse=True)
+        total = len(items)
+        start = (page - 1) * page_size
+        return items[start : start + page_size], total
 
 
 class _FakeAdminRepo:
@@ -358,6 +387,30 @@ class _FakeAdminRepo:
                 counts[c.user_id] += 1
         return dict(counts)
 
+    async def get_user_metrics(self, user_id: UUID) -> UserMetricsStats:
+        user_clips = [c for c in self._store.clips.values() if c.user_id == user_id]
+        last_clip_at = max((c.created_at for c in user_clips), default=None)
+        reports_made = sum(1 for r in self._store.reports.values() if r.reporter_id == user_id)
+        received = [
+            r
+            for r in self._store.reports.values()
+            if r.clip is not None and r.clip.user_id == user_id
+        ]
+        received_pending = sum(1 for r in received if r.status == "pending")
+        return UserMetricsStats(
+            clips_count=len(user_clips),
+            total_views=sum(c.views_count for c in user_clips),
+            total_likes_received=sum(c.likes_count for c in user_clips),
+            total_favorites_received=sum(c.favorites_count for c in user_clips),
+            collections_count=self._store.collections_by_user.get(user_id, 0),
+            storage_bytes=sum(c.file_size_bytes for c in user_clips),
+            total_duration_seconds=round(sum(float(c.duration_seconds) for c in user_clips), 2),
+            last_clip_at=last_clip_at,
+            reports_made_count=reports_made,
+            reports_received_count=len(received),
+            reports_received_pending_count=received_pending,
+        )
+
 
 @pytest.fixture
 def admin_test_env(
@@ -503,6 +556,11 @@ def admin_test_env(
     monkeypatch.setattr(
         "app.services.report_service.ReportRepository", lambda s: _FakeReportRepo(store, s)
     )
+
+    async def _fake_are_friends(_session: AsyncSession, a: UUID, b: UUID) -> bool:
+        return frozenset({a, b}) in store.friend_pairs
+
+    monkeypatch.setattr("app.services.report_service.are_friends", _fake_are_friends)
     monkeypatch.setattr(
         "app.services.admin_service.AdminRepository", lambda s: _FakeAdminRepo(store, s)
     )
@@ -1065,3 +1123,427 @@ async def test_admin_step_up_issuance_refresh_expiration_and_cors(
             headers={**admin_bearer_headers, "X-Admin-Step-Up": refreshed_body["stepUpToken"]},
         )
         assert after_refresh.status_code == status.HTTP_200_OK
+
+
+async def test_public_clip_reports_endpoint_end_to_end(admin_test_env: dict[str, Any]) -> None:
+    """Verify POST /api/v1/clips/{clip_id}/reports guards, validation, privacy, and safe output."""
+    app = admin_test_env["app"]
+    store: _AdminStore = admin_test_env["store"]
+    creator: User = admin_test_env["creator"]
+    clip_1: Clip = admin_test_env["clip_1"]
+    clip_pending: Clip = admin_test_env["clip_pending"]
+    creator_headers = admin_test_env["creator_headers"]
+    reporter_headers = admin_test_env["reporter_headers"]
+    unverified_headers = admin_test_env["unverified_headers"]
+
+    now = datetime.now(UTC)
+    friends_clip_id = uuid4()
+    friends_clip = Clip(
+        id=friends_clip_id,
+        slug=f"fr-{friends_clip_id.hex[:8]}",
+        user_id=creator.id,
+        game_id=None,
+        title="Clipe Só Amigos",
+        description=None,
+        status="ready",
+        privacy="friends",
+        video_object_key=f"clips/{creator.id}/{friends_clip_id}/video.mp4",
+        thumbnail_object_key=None,
+        file_size_bytes=1_000_000,
+        duration_seconds=Decimal("10.00"),
+        mime_type="video/mp4",
+        technical_metadata={},
+        views_count=5,
+        likes_count=0,
+        favorites_count=0,
+        author=creator,
+        game=None,
+        tags=[],
+        created_at=now,
+        updated_at=now,
+    )
+    store.clips[friends_clip_id] = friends_clip
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 401 unauthenticated
+        anon = await client.post(f"/api/v1/clips/{clip_1.id}/reports", json={"reason": "spam"})
+        assert anon.status_code == status.HTTP_401_UNAUTHORIZED
+
+        # 404 missing, pending, and friends-only for non-friend
+        missing = await client.post(
+            f"/api/v1/clips/{uuid4()}/reports",
+            headers=reporter_headers,
+            json={"reason": "spam"},
+        )
+        assert missing.status_code == status.HTTP_404_NOT_FOUND
+
+        pending = await client.post(
+            f"/api/v1/clips/{clip_pending.id}/reports",
+            headers=reporter_headers,
+            json={"reason": "spam"},
+        )
+        assert pending.status_code == status.HTTP_404_NOT_FOUND
+
+        not_friend = await client.post(
+            f"/api/v1/clips/{friends_clip_id}/reports",
+            headers=reporter_headers,
+            json={"reason": "spam"},
+        )
+        assert not_friend.status_code == status.HTTP_404_NOT_FOUND
+
+        # 400 self-report
+        self_rep = await client.post(
+            f"/api/v1/clips/{clip_1.id}/reports",
+            headers=creator_headers,
+            json={"reason": "spam"},
+        )
+        assert self_rep.status_code == status.HTTP_400_BAD_REQUEST
+        assert self_rep.json()["error"]["message"] == "Você não pode denunciar o próprio clipe."
+
+        # 422 invalid reason and reason='other' without valid description
+        bad_reason = await client.post(
+            f"/api/v1/clips/{clip_1.id}/reports",
+            headers=reporter_headers,
+            json={"reason": "unknown"},
+        )
+        assert bad_reason.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        other_missing = await client.post(
+            f"/api/v1/clips/{clip_1.id}/reports",
+            headers=reporter_headers,
+            json={"reason": "other"},
+        )
+        assert other_missing.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        other_short = await client.post(
+            f"/api/v1/clips/{clip_1.id}/reports",
+            headers=reporter_headers,
+            json={"reason": "other", "description": "  abc "},
+        )
+        assert other_short.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        # 201 created with hate_speech and safe response fields only
+        created = await client.post(
+            f"/api/v1/clips/{clip_1.id}/reports",
+            headers=reporter_headers,
+            json={"reason": "hate_speech", "description": "  Discurso ofensivo  "},
+        )
+        assert created.status_code == status.HTTP_201_CREATED
+        body = created.json()
+        assert set(body.keys()) == {
+            "id",
+            "clip_id",
+            "reason",
+            "description",
+            "status",
+            "created_at",
+        }
+        assert body["reason"] == "hate_speech"
+        assert body["description"] == "Discurso ofensivo"
+        assert body["status"] == "pending"
+
+        # 409 duplicate pending
+        dup = await client.post(
+            f"/api/v1/clips/{clip_1.id}/reports",
+            headers=reporter_headers,
+            json={"reason": "spam"},
+        )
+        assert dup.status_code == status.HTTP_409_CONFLICT
+
+        # 201 for reason='other' with >= 5 chars and authenticated unverified user
+        other_ok = await client.post(
+            f"/api/v1/clips/{clip_1.id}/reports",
+            headers=unverified_headers,
+            json={"reason": "other", "description": "Conteúdo suspeito"},
+        )
+        assert other_ok.status_code == status.HTTP_201_CREATED
+
+        # 6th request by same reporter hits rate limit (5 req / 15 min)
+        rate_limited = await client.post(
+            f"/api/v1/clips/{friends_clip_id}/reports",
+            headers=reporter_headers,
+            json={"reason": "spam"},
+        )
+        assert rate_limited.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+
+        # Friend can report friends-only clip (using a separate authenticated user)
+        second_admin: User = admin_test_env["second_admin"]
+        second_admin_headers = admin_test_env["second_admin_bearer_headers"]
+        store.friend_pairs.add(frozenset({creator.id, second_admin.id}))
+        friend_ok = await client.post(
+            f"/api/v1/clips/{friends_clip_id}/reports",
+            headers=second_admin_headers,
+            json={"reason": "spam"},
+        )
+        assert friend_ok.status_code == status.HTTP_201_CREATED
+
+
+def _seed_user_report_fixtures(
+    store: _AdminStore,
+    creator: User,
+    reporter: User,
+    clip_1: Clip,
+    clip_2: Clip,
+) -> tuple[ClipReport, ClipReport, ClipReport]:
+    """Seed one clip for reporter plus pending, resolved, and made reports for creator."""
+    now = datetime.now(UTC)
+    store.collections_by_user[creator.id] = 2
+
+    rep_clip_id = uuid4()
+    rep_clip = Clip(
+        id=rep_clip_id,
+        slug=f"r-{rep_clip_id.hex[:8]}",
+        user_id=reporter.id,
+        game_id=None,
+        title="Clip do Reporter",
+        description=None,
+        status="ready",
+        privacy="public",
+        video_object_key=f"clips/{reporter.id}/{rep_clip_id}/video.mp4",
+        thumbnail_object_key=None,
+        file_size_bytes=2_000_000,
+        duration_seconds=Decimal("15.00"),
+        mime_type="video/mp4",
+        technical_metadata={},
+        views_count=10,
+        likes_count=1,
+        favorites_count=0,
+        author=reporter,
+        game=None,
+        tags=[],
+        created_at=now - timedelta(hours=3),
+        updated_at=now,
+    )
+    store.clips[rep_clip_id] = rep_clip
+
+    r_pending = ClipReport(
+        id=uuid4(),
+        clip_id=clip_1.id,
+        reporter_id=reporter.id,
+        reviewed_by_id=None,
+        clip_title_snapshot=clip_1.title,
+        clip_slug_snapshot=clip_1.slug,
+        reason="hate_speech",
+        description="Pendente",
+        status="pending",
+        resolution_note=None,
+        resolved_at=None,
+        clip=clip_1,
+        reporter=reporter,
+        reviewed_by=None,
+        created_at=now - timedelta(minutes=10),
+        updated_at=now,
+    )
+    r_resolved = ClipReport(
+        id=uuid4(),
+        clip_id=clip_2.id,
+        reporter_id=reporter.id,
+        reviewed_by_id=None,
+        clip_title_snapshot=clip_2.title,
+        clip_slug_snapshot=clip_2.slug,
+        reason="spam",
+        description="Resolvida",
+        status="resolved",
+        resolution_note="OK",
+        resolved_at=now - timedelta(minutes=5),
+        clip=clip_2,
+        reporter=reporter,
+        reviewed_by=None,
+        created_at=now - timedelta(minutes=20),
+        updated_at=now,
+    )
+    r_made = ClipReport(
+        id=uuid4(),
+        clip_id=rep_clip.id,
+        reporter_id=creator.id,
+        reviewed_by_id=None,
+        clip_title_snapshot=rep_clip.title,
+        clip_slug_snapshot=rep_clip.slug,
+        reason="copyright",
+        description="Feita pelo creator",
+        status="dismissed",
+        resolution_note=None,
+        resolved_at=now - timedelta(minutes=1),
+        clip=rep_clip,
+        reporter=creator,
+        reviewed_by=None,
+        created_at=now - timedelta(minutes=15),
+        updated_at=now,
+    )
+    for rep in (r_pending, r_resolved, r_made):
+        store.reports[rep.id] = rep
+    return r_pending, r_resolved, r_made
+
+
+async def test_admin_users_metrics_and_reports_endpoints(admin_test_env: dict[str, Any]) -> None:
+    """Verify RBAC, pagination, sensitive-field exclusion, metrics, and made/received reports."""
+    app = admin_test_env["app"]
+    store: _AdminStore = admin_test_env["store"]
+    creator: User = admin_test_env["creator"]
+    reporter: User = admin_test_env["reporter"]
+    clip_1: Clip = admin_test_env["clip_1"]
+    clip_2: Clip = admin_test_env["clip_2"]
+    admin_headers = admin_test_env["admin_headers"]
+    admin_bearer_headers = admin_test_env["admin_bearer_headers"]
+    creator_headers = admin_test_env["creator_headers"]
+
+    r_pending, r_resolved, r_made = _seed_user_report_fixtures(
+        store, creator, reporter, clip_1, clip_2
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://testserver",
+    ) as client:
+        # 1. RBAC: 401, 403 non-admin, and 403 missing step-up on all 3 endpoints
+        for path in (
+            "/api/v1/admin/users",
+            f"/api/v1/admin/users/{creator.id}/metrics",
+            f"/api/v1/admin/users/{creator.id}/reports?direction=made",
+        ):
+            assert (await client.get(path)).status_code == status.HTTP_401_UNAUTHORIZED
+            assert (
+                await client.get(path, headers=creator_headers)
+            ).status_code == status.HTTP_403_FORBIDDEN
+            assert (
+                await client.get(path, headers=admin_bearer_headers)
+            ).status_code == status.HTTP_403_FORBIDDEN
+
+        # 2. /admin/users pagination, page_size=100 allowed, 101 rejected, no sensitive fields
+        page_ok = await client.get(
+            "/api/v1/admin/users",
+            params={"page": 1, "page_size": 100},
+            headers=admin_headers,
+        )
+        assert page_ok.status_code == status.HTTP_200_OK
+        first_user = page_ok.json()["items"][0]
+        for secret_key in (
+            "password_hash",
+            "hashed_password",
+            "totp_secret_encrypted",
+            "totp_backup_codes",
+        ):
+            assert secret_key not in first_user
+
+        page_too_big = await client.get(
+            "/api/v1/admin/users",
+            params={"page_size": 101},
+            headers=admin_headers,
+        )
+        assert page_too_big.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        # 3. /metrics: 404 unknown, populated creator, empty user (admin)
+        m_missing = await client.get(
+            f"/api/v1/admin/users/{uuid4()}/metrics",
+            headers=admin_headers,
+        )
+        assert m_missing.status_code == status.HTTP_404_NOT_FOUND
+
+        m_creator = await client.get(
+            f"/api/v1/admin/users/{creator.id}/metrics",
+            headers=admin_headers,
+        )
+        assert m_creator.status_code == status.HTTP_200_OK
+        mc = m_creator.json()
+        assert mc["user"]["username"] == "fallen_br"
+        assert mc["clips_count"] == 3
+        assert mc["total_views"] == 230
+        assert mc["avg_views_per_clip"] == round(230 / 3, 2)
+        assert mc["collections_count"] == 2
+        assert mc["reports_made_count"] == 1
+        assert mc["reports_received_count"] == 2
+        assert mc["reports_received_pending_count"] == 1
+        assert mc["last_clip_at"] is not None
+
+        admin_id = admin_test_env["admin"].id
+        m_empty = await client.get(
+            f"/api/v1/admin/users/{admin_id}/metrics",
+            headers=admin_headers,
+        )
+        assert m_empty.status_code == status.HTTP_200_OK
+        me = m_empty.json()
+        assert me["clips_count"] == 0
+        assert me["avg_views_per_clip"] == 0.0
+        assert me["last_clip_at"] is None
+        assert me["reports_made_count"] == 0
+        assert me["reports_received_count"] == 0
+        assert me["reports_received_pending_count"] == 0
+
+        # 4. /reports: 404, 422, direction separation, status filter, pagination
+        assert (
+            await client.get(
+                f"/api/v1/admin/users/{uuid4()}/reports",
+                params={"direction": "made"},
+                headers=admin_headers,
+            )
+        ).status_code == status.HTTP_404_NOT_FOUND
+
+        assert (
+            await client.get(
+                f"/api/v1/admin/users/{creator.id}/reports",
+                headers=admin_headers,
+            )
+        ).status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        assert (
+            await client.get(
+                f"/api/v1/admin/users/{creator.id}/reports",
+                params={"direction": "invalid"},
+                headers=admin_headers,
+            )
+        ).status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        assert (
+            await client.get(
+                f"/api/v1/admin/users/{creator.id}/reports",
+                params={"direction": "made", "status": "bogus"},
+                headers=admin_headers,
+            )
+        ).status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        assert (
+            await client.get(
+                f"/api/v1/admin/users/{creator.id}/reports",
+                params={"direction": "made", "page_size": 51},
+                headers=admin_headers,
+            )
+        ).status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+        received_resp = await client.get(
+            f"/api/v1/admin/users/{creator.id}/reports",
+            params={"direction": "received", "page": 1, "page_size": 1},
+            headers=admin_headers,
+        )
+        assert received_resp.status_code == status.HTTP_200_OK
+        rb = received_resp.json()
+        assert rb["total"] == 2
+        assert rb["total_pages"] == 2
+        assert len(rb["items"]) == 1
+        assert rb["items"][0]["id"] == str(r_pending.id)
+        assert rb["items"][0]["direction"] == "received"
+        assert rb["items"][0]["target_type"] == "clip"
+        assert rb["items"][0]["counterpart"]["username"] == "fer_br"
+
+        resolved_only = await client.get(
+            f"/api/v1/admin/users/{creator.id}/reports",
+            params={"direction": "received", "status": "resolved"},
+            headers=admin_headers,
+        )
+        assert resolved_only.status_code == status.HTTP_200_OK
+        assert [item["id"] for item in resolved_only.json()["items"]] == [str(r_resolved.id)]
+
+        made_resp = await client.get(
+            f"/api/v1/admin/users/{creator.id}/reports",
+            params={"direction": "made"},
+            headers=admin_headers,
+        )
+        assert made_resp.status_code == status.HTTP_200_OK
+        mb = made_resp.json()
+        assert mb["total"] == 1
+        assert mb["items"][0]["id"] == str(r_made.id)
+        assert mb["items"][0]["direction"] == "made"
+        assert mb["items"][0]["target_title"] == "Clip do Reporter"
+        assert mb["items"][0]["counterpart"]["username"] == "fer_br"
