@@ -10,9 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
 from app.models.clip import Clip, ClipFavorite, ClipLike, ClipView
+from app.models.collection import Collection
 from app.models.game import Game
+from app.models.report import ClipReport
 from app.models.telemetry import ClipWatchSession
 from app.models.user import User
+
+
+def _escape_like_term(term: str) -> str:
+    """Escape SQL LIKE wildcard characters using backslash as the escape character."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +79,23 @@ class TopCreatorStat:
     clips_count: int
     total_views: int
     total_likes: int
+
+
+@dataclass(frozen=True, slots=True)
+class UserMetricsStats:
+    """SQL-aggregated profile metrics for a single user account."""
+
+    clips_count: int
+    total_views: int
+    total_likes_received: int
+    total_favorites_received: int
+    collections_count: int
+    storage_bytes: int
+    total_duration_seconds: float
+    last_clip_at: datetime | None
+    reports_made_count: int
+    reports_received_count: int
+    reports_received_pending_count: int
 
 
 class AdminRepository:
@@ -297,12 +321,12 @@ class AdminRepository:
         """List platform user accounts with search and active status filter."""
         filters: list[Any] = []
         if q and q.strip():
-            pattern = f"%{q.strip()}%"
+            pattern = f"%{_escape_like_term(q.strip())}%"
             filters.append(
                 or_(
-                    User.username.ilike(pattern),
-                    User.display_name.ilike(pattern),
-                    User.email.ilike(pattern),
+                    User.username.ilike(pattern, escape="\\"),
+                    User.display_name.ilike(pattern, escape="\\"),
+                    User.email.ilike(pattern, escape="\\"),
                 )
             )
         if is_active is not None:
@@ -334,6 +358,52 @@ class AdminRepository:
         )
         rows = (await self._session.execute(stmt)).all()
         return {row[0]: int(row[1]) for row in rows}
+
+    async def get_user_metrics(self, user_id: UUID) -> UserMetricsStats:
+        """Compute on-demand clip, collection, and report KPIs for a user via SQL aggregates."""
+        clips_stmt = select(
+            func.count(Clip.id),
+            func.coalesce(func.sum(Clip.views_count), 0),
+            func.coalesce(func.sum(Clip.likes_count), 0),
+            func.coalesce(func.sum(Clip.favorites_count), 0),
+            func.coalesce(func.sum(Clip.file_size_bytes), 0),
+            func.coalesce(func.sum(Clip.duration_seconds), 0),
+            func.max(Clip.created_at),
+        ).where(Clip.user_id == user_id)
+        clips_row = (await self._session.execute(clips_stmt)).one()
+
+        collections_stmt = select(func.count(Collection.id)).where(Collection.user_id == user_id)
+        collections_count = int((await self._session.execute(collections_stmt)).scalar_one() or 0)
+
+        reports_made_stmt = select(func.count(ClipReport.id)).where(
+            ClipReport.reporter_id == user_id
+        )
+        reports_made_count = int((await self._session.execute(reports_made_stmt)).scalar_one() or 0)
+
+        pending_expr = case((ClipReport.status == "pending", 1), else_=0)
+        reports_received_stmt = (
+            select(
+                func.count(ClipReport.id),
+                func.coalesce(func.sum(pending_expr), 0),
+            )
+            .join(Clip, Clip.id == ClipReport.clip_id)
+            .where(Clip.user_id == user_id)
+        )
+        received_row = (await self._session.execute(reports_received_stmt)).one()
+
+        return UserMetricsStats(
+            clips_count=int(clips_row[0] or 0),
+            total_views=int(clips_row[1] or 0),
+            total_likes_received=int(clips_row[2] or 0),
+            total_favorites_received=int(clips_row[3] or 0),
+            collections_count=collections_count,
+            storage_bytes=int(clips_row[4] or 0),
+            total_duration_seconds=round(float(clips_row[5] or 0), 2),
+            last_clip_at=clips_row[6],
+            reports_made_count=reports_made_count,
+            reports_received_count=int(received_row[0] or 0),
+            reports_received_pending_count=int(received_row[1] or 0),
+        )
 
     async def _get_engagement_totals(self, *, since: datetime | None) -> tuple[int, int, int]:
         if since is None:

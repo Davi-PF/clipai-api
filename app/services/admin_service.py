@@ -1,6 +1,7 @@
 """Business logic service for platform administration, analytics, and moderation."""
 
 from datetime import UTC, date, datetime, timedelta
+from typing import cast
 from uuid import UUID
 
 from fastapi import status
@@ -45,15 +46,23 @@ from app.schemas.admin import (
     AdminTopCreatorItem,
     AdminUserBrief,
     AdminUserItemResponse,
+    AdminUserMetricsProfile,
+    AdminUserMetricsResponse,
+    AdminUserReportCounterpart,
+    AdminUserReportDirection,
+    AdminUserReportItemResponse,
     AdminUsersOverview,
     AdminUserStatusUpdateRequest,
 )
 from app.schemas.analytics import AnalyticsPeriod, GameAnalyticsItem
 from app.schemas.clip import ClipGameSummary, ClipPrivacy, ClipStatus
 from app.schemas.common import PaginatedResponse
+from app.schemas.report import ReportReason, ReportStatus
 from app.schemas.user import resolve_display_name, resolve_user_avatar_url
 from app.services.analytics_metrics import resolve_period_window
 from app.services.storage_service import StorageService
+
+USER_NOT_FOUND_MESSAGE = "O usuário solicitado não foi encontrado."
 
 
 def _build_admin_daily_series(
@@ -446,6 +455,65 @@ class AdminService:
             total=total,
         )
 
+    async def get_user_metrics(self, user_id: UUID) -> AdminUserMetricsResponse:
+        """Return on-demand SQL-aggregated profile and report KPIs for a single user."""
+        target_user = await self._get_user_or_404(user_id)
+        stats = await self._admin_repo.get_user_metrics(user_id)
+        avg_views = (
+            round(stats.total_views / stats.clips_count, 2) if stats.clips_count > 0 else 0.0
+        )
+        return AdminUserMetricsResponse(
+            user=AdminUserMetricsProfile(
+                id=target_user.id,
+                username=target_user.username,
+                display_name=resolve_display_name(target_user),
+                avatar_url=resolve_user_avatar_url(
+                    target_user,
+                    public_base_url=self._public_base_url,
+                ),
+                is_admin=bool(target_user.is_admin),
+                is_active=bool(target_user.is_active),
+                created_at=target_user.created_at,
+            ),
+            clips_count=stats.clips_count,
+            total_views=stats.total_views,
+            avg_views_per_clip=avg_views,
+            total_likes_received=stats.total_likes_received,
+            total_favorites_received=stats.total_favorites_received,
+            collections_count=stats.collections_count,
+            storage_bytes=stats.storage_bytes,
+            total_duration_seconds=stats.total_duration_seconds,
+            last_clip_at=stats.last_clip_at,
+            reports_made_count=stats.reports_made_count,
+            reports_received_count=stats.reports_received_count,
+            reports_received_pending_count=stats.reports_received_pending_count,
+        )
+
+    async def list_user_reports(
+        self,
+        user_id: UUID,
+        *,
+        direction: AdminUserReportDirection,
+        status_filter: ReportStatus | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> PaginatedResponse[AdminUserReportItemResponse]:
+        """List paginated reports made by or received on clips owned by user_id."""
+        await self._get_user_or_404(user_id)
+        reports, total = await self._report_repo.list_user_reports(
+            user_id,
+            direction=direction,
+            status_filter=status_filter,
+            page=page,
+            page_size=page_size,
+        )
+        return PaginatedResponse.create(
+            items=[self._to_user_report_item(report, direction=direction) for report in reports],
+            page=page,
+            page_size=page_size,
+            total=total,
+        )
+
     async def update_user_status(
         self,
         user_id: UUID,
@@ -453,13 +521,7 @@ class AdminService:
         admin_user: User,
     ) -> AdminUserItemResponse:
         """Suspend or reactivate a user account, revoking active sessions on suspension."""
-        target_user = await self._user_repo.get_by_id(user_id)
-        if target_user is None:
-            raise AppError(
-                status_code=status.HTTP_404_NOT_FOUND,
-                code="RESOURCE_NOT_FOUND",
-                message="O usuário solicitado não foi encontrado.",
-            )
+        target_user = await self._get_user_or_404(user_id)
 
         if not payload.is_active:
             if target_user.id == admin_user.id:
@@ -560,6 +622,54 @@ class AdminService:
         if clip.thumbnail_object_key:
             keys.append(clip.thumbnail_object_key)
         return keys
+
+    async def _get_user_or_404(self, user_id: UUID) -> User:
+        target_user = await self._user_repo.get_by_id(user_id)
+        if target_user is None:
+            raise AppError(
+                status_code=status.HTTP_404_NOT_FOUND,
+                code="RESOURCE_NOT_FOUND",
+                message=USER_NOT_FOUND_MESSAGE,
+            )
+        return target_user
+
+    def _to_user_report_item(
+        self,
+        report: ClipReport,
+        *,
+        direction: AdminUserReportDirection,
+    ) -> AdminUserReportItemResponse:
+        counterpart_user = (
+            report.reporter
+            if direction == "received"
+            else (report.clip.author if report.clip is not None else None)
+        )
+        counterpart = (
+            AdminUserReportCounterpart(
+                id=counterpart_user.id,
+                username=counterpart_user.username,
+                avatar_url=resolve_user_avatar_url(
+                    counterpart_user,
+                    public_base_url=self._public_base_url,
+                ),
+            )
+            if counterpart_user is not None
+            else None
+        )
+        target_title = report.clip.title if report.clip is not None else report.clip_title_snapshot
+        return AdminUserReportItemResponse(
+            id=report.id,
+            direction=direction,
+            reason=cast(ReportReason, report.reason),
+            description=report.description,
+            status=cast(ReportStatus, report.status),
+            target_type="clip",
+            target_id=report.clip_id,
+            target_title=target_title,
+            counterpart=counterpart,
+            created_at=report.created_at,
+            resolved_at=report.resolved_at,
+        )
 
     def _to_user_brief(self, user: User) -> AdminUserBrief:
         return AdminUserBrief(

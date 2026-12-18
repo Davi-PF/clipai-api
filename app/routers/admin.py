@@ -22,11 +22,15 @@ from app.schemas.admin import (
     AdminStepUpRequest,
     AdminStepUpResponse,
     AdminUserItemResponse,
+    AdminUserMetricsResponse,
+    AdminUserReportDirection,
+    AdminUserReportItemResponse,
     AdminUserStatusUpdateRequest,
 )
 from app.schemas.analytics import AnalyticsPeriod
 from app.schemas.clip import ClipPrivacy, ClipStatus
 from app.schemas.common import PaginatedResponse
+from app.schemas.report import ReportStatus
 from app.services.admin_service import AdminService
 from app.services.storage_service import StorageService
 
@@ -198,12 +202,46 @@ async def list_admin_users(
     q: str | None = Query(default=None, max_length=120),
     is_active: bool | None = Query(default=None),
     page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=50),
+    page_size: int = Query(default=20, ge=1, le=100),
 ) -> PaginatedResponse[AdminUserItemResponse]:
     """List all platform users with optional search and active filter."""
     return await admin_service.list_users(
         q=q,
         is_active=is_active,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@protected_router.get(
+    "/users/{user_id}/metrics",
+    summary="Retorna métricas agregadas de perfil e denúncias de um usuário sob demanda",
+)
+async def get_admin_user_metrics(
+    user_id: UUID,
+    admin_service: AdminServiceDep,
+) -> AdminUserMetricsResponse:
+    """Return SQL-aggregated clip, collection, and report KPIs for a user."""
+    return await admin_service.get_user_metrics(user_id)
+
+
+@protected_router.get(
+    "/users/{user_id}/reports",
+    summary="Lista paginada de denúncias feitas ou recebidas por um usuário",
+)
+async def list_admin_user_reports(
+    user_id: UUID,
+    admin_service: AdminServiceDep,
+    direction: Annotated[AdminUserReportDirection, Query()],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 20,
+    report_status: Annotated[ReportStatus | None, Query(alias="status")] = None,
+) -> PaginatedResponse[AdminUserReportItemResponse]:
+    """List paginated reports made by or received on clips owned by user_id."""
+    return await admin_service.list_user_reports(
+        user_id,
+        direction=direction,
+        status_filter=report_status,
         page=page,
         page_size=page_size,
     )
