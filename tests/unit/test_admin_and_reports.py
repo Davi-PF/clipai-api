@@ -32,7 +32,9 @@ from app.repositories.admin_repository import (
     PlatformGameStat,
     PlatformSummaryStats,
     TopCreatorStat,
+    UserMetricsStats,
     UsersOverviewStats,
+    _escape_like_term,
 )
 from app.repositories.report_repository import ReportRepository
 from app.schemas.admin import (
@@ -719,3 +721,181 @@ def test_admin_step_up_schema_dependency_and_service_unit(test_settings: Setting
     assert expired_refresh_exc.value.status_code == 403
     assert expired_refresh_exc.value.code == "ADMIN_STEP_UP_REQUIRED"
     assert expired_refresh_exc.value.message == "Sessão administrativa expirada."
+
+
+def test_report_schema_hate_speech_and_other_description_validation() -> None:
+    """Validate hate_speech reason and mandatory description (>= 5 chars) for reason='other'."""
+    hate_req = ClipReportCreateRequest(reason="hate_speech")
+    assert hate_req.reason == "hate_speech"
+    assert hate_req.description is None
+
+    other_ok = ClipReportCreateRequest(reason="other", description="  Motivo válido  ")
+    assert other_ok.description == "Motivo válido"
+
+    for bad_desc in (None, "   ", "abcd"):
+        with pytest.raises(ValidationError):
+            ClipReportCreateRequest(reason="other", description=bad_desc)
+
+
+async def test_report_service_friends_privacy_and_public_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Return 404 for non-friends on friends-only clips and expose only safe public fields."""
+    session = AsyncMock(spec=AsyncSession)
+    service = ReportService(session)
+    service._clip_repo = AsyncMock()
+    service._report_repo = AsyncMock()
+
+    owner = _make_user("owner")
+    stranger = _make_user("stranger")
+    friend = _make_user("friend")
+    friends_clip = _make_clip(owner, privacy="friends")
+    service._clip_repo.get_by_id.return_value = friends_clip
+    payload = ClipReportCreateRequest(reason="hate_speech", description="Fala ofensiva")
+
+    # Owner still gets 400 self-report on own friends-only clip
+    with pytest.raises(AppError) as self_exc:
+        await service.create_clip_report_public(friends_clip.id, payload, owner)
+    assert self_exc.value.status_code == 400
+    assert self_exc.value.message == "Você não pode denunciar o próprio clipe."
+
+    # Non-friend gets 404
+    monkeypatch.setattr(
+        "app.services.report_service.are_friends",
+        AsyncMock(return_value=False),
+    )
+    with pytest.raises(AppError) as hidden_exc:
+        await service.create_clip_report_public(friends_clip.id, payload, stranger)
+    assert hidden_exc.value.status_code == 404
+
+    # Friend succeeds with safe public response keys
+    monkeypatch.setattr(
+        "app.services.report_service.are_friends",
+        AsyncMock(return_value=True),
+    )
+    created = _make_report(friends_clip, friend)
+    created.reason = "hate_speech"
+    created.description = "Fala ofensiva"
+    service._report_repo.has_pending_report.return_value = False
+    service._report_repo.create.return_value = created
+
+    resp = await service.create_clip_report_public(friends_clip.id, payload, friend)
+    assert set(resp.model_dump().keys()) == {
+        "id",
+        "clip_id",
+        "reason",
+        "description",
+        "status",
+        "created_at",
+    }
+    assert resp.reason == "hate_speech"
+
+
+async def test_admin_repo_like_escape_and_user_metrics_and_reports() -> None:
+    """Verify LIKE wildcard escaping, get_user_metrics SQL aggregates, and list_user_reports."""
+    assert _escape_like_term(r"50%_of\users") == r"50\%\_of\\users"
+
+    session = AsyncMock(spec=AsyncSession)
+    admin_repo = AdminRepository(session)
+    report_repo = ReportRepository(session)
+    user = _make_user("target")
+    reporter = _make_user("reporter")
+    clip = _make_clip(user)
+    report = _make_report(clip, reporter)
+    last_clip_at = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+
+    # list_users compiles ESCAPE '\\' and escapes % and _
+    zero_res = MagicMock(scalar_one=MagicMock(return_value=0))
+    session.execute.side_effect = [zero_res]
+    assert await admin_repo.list_users(q="foo_bar%baz") == ([], 0)
+    compiled = str(
+        session.execute.call_args.args[0].compile(compile_kwargs={"literal_binds": True})
+    )
+    assert r"%foo\_bar\%baz%" in compiled
+    assert "ESCAPE" in compiled.upper()
+
+    # get_user_metrics populated
+    clips_row = MagicMock(one=MagicMock(return_value=(3, 150, 20, 5, 12_000, 90.5, last_clip_at)))
+    coll_res = MagicMock(scalar_one=MagicMock(return_value=2))
+    made_res = MagicMock(scalar_one=MagicMock(return_value=1))
+    recv_row = MagicMock(one=MagicMock(return_value=(4, 2)))
+    session.execute.side_effect = [clips_row, coll_res, made_res, recv_row]
+    stats = await admin_repo.get_user_metrics(user.id)
+    assert stats == UserMetricsStats(
+        clips_count=3,
+        total_views=150,
+        total_likes_received=20,
+        total_favorites_received=5,
+        collections_count=2,
+        storage_bytes=12_000,
+        total_duration_seconds=90.5,
+        last_clip_at=last_clip_at,
+        reports_made_count=1,
+        reports_received_count=4,
+        reports_received_pending_count=2,
+    )
+
+    # list_user_reports: made (empty) and received (filtered)
+    one_res = MagicMock(scalar_one=MagicMock(return_value=1))
+    items_res = MagicMock()
+    items_res.scalars.return_value.all.return_value = [report]
+    session.execute.side_effect = [zero_res, one_res, items_res]
+    assert await report_repo.list_user_reports(user.id, direction="made") == ([], 0)
+    items, total = await report_repo.list_user_reports(
+        user.id,
+        direction="received",
+        status_filter="pending",
+        page=1,
+        page_size=10,
+    )
+    assert total == 1
+    assert items == [report]
+
+
+async def test_admin_service_user_metrics_and_reports_unit() -> None:
+    """Verify AdminService 404 guards, empty/populated metrics, and deleted-clip counterpart."""
+    session = AsyncMock(spec=AsyncSession)
+    storage = MagicMock(spec=StorageService)
+    service = AdminService(session=session, storage_service=storage)
+    service._user_repo = AsyncMock()
+    service._admin_repo = AsyncMock()
+    service._report_repo = AsyncMock()
+
+    target = _make_user("target")
+    reporter = _make_user("reporter")
+    clip = _make_clip(target)
+
+    # 404 when user does not exist
+    service._user_repo.get_by_id.return_value = None
+    with pytest.raises(AppError) as missing_metrics:
+        await service.get_user_metrics(target.id)
+    assert missing_metrics.value.status_code == 404
+
+    with pytest.raises(AppError) as missing_reports:
+        await service.list_user_reports(target.id, direction="made")
+    assert missing_reports.value.status_code == 404
+
+    # Empty metrics -> avg_views_per_clip=0.0, last_clip_at=None
+    service._user_repo.get_by_id.return_value = target
+    service._admin_repo.get_user_metrics.return_value = UserMetricsStats(
+        0, 0, 0, 0, 0, 0, 0.0, None, 0, 0, 0
+    )
+    empty = await service.get_user_metrics(target.id)
+    assert empty.avg_views_per_clip == 0.0
+    assert empty.last_clip_at is None
+    assert empty.user.username == "target"
+
+    # Made report where target clip was deleted -> counterpart is None, uses snapshot title
+    deleted_clip_report = _make_report(None, target)
+    service._report_repo.list_user_reports.return_value = ([deleted_clip_report], 1)
+    made_page = await service.list_user_reports(target.id, direction="made")
+    assert made_page.total == 1
+    assert made_page.items[0].counterpart is None
+    assert made_page.items[0].target_title == "Clipe removido"
+
+    # Received report -> counterpart is reporter
+    recv_report = _make_report(clip, reporter)
+    service._report_repo.list_user_reports.return_value = ([recv_report], 1)
+    recv_page = await service.list_user_reports(target.id, direction="received")
+    assert recv_page.items[0].counterpart is not None
+    assert recv_page.items[0].counterpart.username == "reporter"
