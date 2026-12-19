@@ -12,6 +12,7 @@ from app.schemas.report import ReportReason, ReportStatus
 
 AdminReportStatusFilter = Literal["pending", "resolved", "dismissed", "all"]
 AdminReportAction = Literal["dismiss", "resolve_hide_clip", "resolve_delete_clip"]
+AdminUserReportDirection = Literal["made", "received"]
 
 
 class AdminUsersOverview(BaseModel):
@@ -237,6 +238,68 @@ class AdminUserStatusUpdateRequest(BaseModel):
     """Payload for PATCH /api/v1/admin/users/{user_id}/status."""
 
     is_active: bool
+
+
+class AdminUserMetricsProfile(BaseModel):
+    """Basic safe profile summary returned alongside on-demand user metrics."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    username: str
+    display_name: str
+    avatar_url: str | None = None
+    is_admin: bool
+    is_active: bool
+    created_at: datetime
+
+
+class AdminUserMetricsResponse(BaseModel):
+    """SQL-aggregated profile KPIs for GET /api/v1/admin/users/{user_id}/metrics."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    user: AdminUserMetricsProfile
+    clips_count: int
+    total_views: int
+    avg_views_per_clip: float
+    total_likes_received: int
+    total_favorites_received: int
+    collections_count: int
+    storage_bytes: int
+    total_duration_seconds: float
+    last_clip_at: datetime | None = None
+    reports_made_count: int
+    reports_received_count: int
+    reports_received_pending_count: int
+
+
+class AdminUserReportCounterpart(BaseModel):
+    """Minimal counterpart profile (reporter for 'received', clip author for 'made')."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    username: str
+    avatar_url: str | None = None
+
+
+class AdminUserReportItemResponse(BaseModel):
+    """Report entry returned by GET /api/v1/admin/users/{user_id}/reports."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    direction: AdminUserReportDirection
+    reason: ReportReason
+    description: str | None = None
+    status: ReportStatus
+    target_type: Literal["clip"] = "clip"
+    target_id: UUID | None = None
+    target_title: str
+    counterpart: AdminUserReportCounterpart | None = None
+    created_at: datetime
+    resolved_at: datetime | None = None
 
 
 class AdminStepUpRequest(BaseModel):

@@ -152,3 +152,48 @@ class ReportRepository:
         )
         rows = (await self._session.execute(stmt)).all()
         return {row[0]: int(row[1]) for row in rows}
+
+    async def list_user_reports(
+        self,
+        user_id: UUID,
+        *,
+        direction: str,
+        status_filter: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[ClipReport], int]:
+        """List reports made by or received on clips owned by user_id, newest first (no N+1)."""
+        if direction == "made":
+            count_stmt = select(func.count(ClipReport.id)).where(ClipReport.reporter_id == user_id)
+            items_stmt = (
+                select(ClipReport)
+                .options(joinedload(ClipReport.clip).joinedload(Clip.author))
+                .where(ClipReport.reporter_id == user_id)
+            )
+        else:
+            count_stmt = (
+                select(func.count(ClipReport.id))
+                .join(Clip, Clip.id == ClipReport.clip_id)
+                .where(Clip.user_id == user_id)
+            )
+            items_stmt = (
+                select(ClipReport)
+                .join(Clip, Clip.id == ClipReport.clip_id)
+                .options(joinedload(ClipReport.reporter), joinedload(ClipReport.clip))
+                .where(Clip.user_id == user_id)
+            )
+
+        if status_filter is not None:
+            count_stmt = count_stmt.where(ClipReport.status == status_filter)
+            items_stmt = items_stmt.where(ClipReport.status == status_filter)
+
+        total = int((await self._session.execute(count_stmt)).scalar_one())
+        if total == 0:
+            return [], 0
+
+        offset = (page - 1) * page_size
+        items_stmt = (
+            items_stmt.order_by(ClipReport.created_at.desc()).offset(offset).limit(page_size)
+        )
+        items = list((await self._session.execute(items_stmt)).scalars().all())
+        return items, total
